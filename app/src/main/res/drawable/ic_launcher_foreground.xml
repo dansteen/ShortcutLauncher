@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Bin-packed region cards motif: two small cards over one wide accent card. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M34,32 h14 a4,4 0 0 1 4,4 v12 a4,4 0 0 1 -4,4 h-14 a4,4 0 0 1 -4,-4 v-12 a4,4 0 0 1 4,-4 z"/>
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M60,32 h14 a4,4 0 0 1 4,4 v12 a4,4 0 0 1 -4,4 h-14 a4,4 0 0 1 -4,-4 v-12 a4,4 0 0 1 4,-4 z"/>
+    <path
+        android:fillColor="#5DCAA5"
+        android:pathData="M34,56 h40 a4,4 0 0 1 4,4 v10 a4,4 0 0 1 -4,4 h-40 a4,4 0 0 1 -4,-4 v-10 a4,4 0 0 1 4,-4 z"/>
+</vector>

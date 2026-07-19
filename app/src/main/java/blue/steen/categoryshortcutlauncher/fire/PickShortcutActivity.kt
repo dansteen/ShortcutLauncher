@@ -25,7 +25,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
@@ -38,10 +41,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * ACTION_CREATE_SHORTCUT provider: lets any host app (KeyMapper, Tasker,
- * widget pickers, …) bind one of the system's deep shortcuts as a plain
- * launchable shortcut. The returned shortcut intent targets
- * [FireShortcutActivity], which relays through LauncherApps.startShortcut.
+ * ACTION_CREATE_SHORTCUT provider ("Trigger App Shortcut"): lets any host app
+ * (KeyMapper, Tasker, widget pickers, …) bind one of the system's deep
+ * shortcuts as a plain launchable shortcut. The returned shortcut intent
+ * targets [FireShortcutActivity], which relays through
+ * LauncherApps.startShortcut, and carries the source shortcut's own icon.
  */
 class PickShortcutActivity : ComponentActivity() {
 
@@ -56,6 +60,12 @@ class PickShortcutActivity : ComponentActivity() {
         val appLabel: String
     )
 
+    data class AppGroup(
+        val packageName: String,
+        val appLabel: String,
+        val entries: List<Entry>
+    )
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
@@ -63,7 +73,7 @@ class PickShortcutActivity : ComponentActivity() {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
                         Text(
-                            "Pick a shortcut to fire",
+                            "Trigger App Shortcut",
                             style = MaterialTheme.typography.titleLarge,
                             modifier = Modifier.padding(16.dp)
                         )
@@ -74,9 +84,9 @@ class PickShortcutActivity : ComponentActivity() {
         }
     }
 
-    private fun loadEntries(): Pair<List<Entry>, String?> {
+    private fun loadGroups(): Pair<List<AppGroup>, String?> {
         if (!launcherApps.hasShortcutHostPermission()) {
-            return emptyList<Entry>() to
+            return emptyList<AppGroup>() to
                 "Shortcuts can only be listed while CategoryShortcutLauncher is the default launcher."
         }
         val query = LauncherApps.ShortcutQuery().setQueryFlags(
@@ -87,10 +97,10 @@ class PickShortcutActivity : ComponentActivity() {
         val shortcuts = try {
             launcherApps.getShortcuts(query, Process.myUserHandle()).orEmpty()
         } catch (e: Exception) {
-            return emptyList<Entry>() to "Failed to query shortcuts: ${e.message}"
+            return emptyList<AppGroup>() to "Failed to query shortcuts: ${e.message}"
         }
         val pm = packageManager
-        val entries = shortcuts
+        val groups = shortcuts
             .distinctBy { it.`package` + "/" + it.id }
             .map { info ->
                 val appLabel = try {
@@ -105,64 +115,131 @@ class PickShortcutActivity : ComponentActivity() {
                     appLabel = appLabel
                 )
             }
-            .sortedWith(compareBy({ it.appLabel.lowercase() }, { it.label.lowercase() }))
-        return entries to null
+            .groupBy { it.packageName }
+            .map { (pkg, entries) ->
+                AppGroup(
+                    packageName = pkg,
+                    appLabel = entries.first().appLabel,
+                    entries = entries.sortedBy { it.label.lowercase() }
+                )
+            }
+            .sortedBy { it.appLabel.lowercase() }
+        return groups to null
     }
 
     @Composable
     private fun PickerList() {
-        val state by produceState<Pair<List<Entry>, String?>?>(null) {
-            value = withContext(Dispatchers.IO) { loadEntries() }
+        val state by produceState<Pair<List<AppGroup>, String?>?>(null) {
+            value = withContext(Dispatchers.IO) { loadGroups() }
         }
         val loaded = state
         if (loaded == null) {
             Text("Loading…", modifier = Modifier.padding(16.dp))
             return
         }
-        val (entries, error) = loaded
+        val (groups, error) = loaded
         if (error != null) {
             Text(error, modifier = Modifier.padding(16.dp))
             return
         }
+        // Each app is a collapsible category, collapsed by default.
+        var expanded by remember { mutableStateOf(setOf<String>()) }
         LazyColumn(modifier = Modifier.fillMaxSize()) {
-            items(entries, key = { it.packageName + "/" + it.shortcutId }) { entry ->
-                EntryRow(entry)
+            groups.forEach { group ->
+                item(key = "app:" + group.packageName) {
+                    AppHeaderRow(
+                        group = group,
+                        expanded = group.packageName in expanded,
+                        onToggle = {
+                            expanded = if (group.packageName in expanded)
+                                expanded - group.packageName
+                            else
+                                expanded + group.packageName
+                        }
+                    )
+                }
+                if (group.packageName in expanded) {
+                    items(
+                        group.entries,
+                        key = { it.packageName + "/" + it.shortcutId }
+                    ) { entry ->
+                        EntryRow(entry)
+                    }
+                }
             }
+        }
+    }
+
+    @Composable
+    private fun AppHeaderRow(group: AppGroup, expanded: Boolean, onToggle: () -> Unit) {
+        val icon by produceState<ImageBitmap?>(null, group.packageName) {
+            value = withContext(Dispatchers.IO) { appIconBitmap(group.packageName)?.asImageBitmap() }
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onToggle)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                if (expanded) "▾" else "▸",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.outline
+            )
+            val bitmap = icon
+            if (bitmap != null) {
+                Image(
+                    bitmap = bitmap,
+                    contentDescription = null,
+                    modifier = Modifier.padding(start = 12.dp).size(32.dp)
+                )
+            } else {
+                Box(modifier = Modifier.padding(start = 12.dp).size(32.dp))
+            }
+            Text(
+                group.appLabel,
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 12.dp).weight(1f)
+            )
+            Text(
+                group.entries.size.toString(),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.outline
+            )
         }
     }
 
     @Composable
     private fun EntryRow(entry: Entry) {
         val icon by produceState<ImageBitmap?>(null, entry.packageName, entry.shortcutId) {
-            value = withContext(Dispatchers.IO) { iconBitmapFor(entry)?.asImageBitmap() }
+            value = withContext(Dispatchers.IO) { entryIconBitmap(entry)?.asImageBitmap() }
         }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable { returnResult(entry) }
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .padding(start = 48.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             val bitmap = icon
             if (bitmap != null) {
-                Image(bitmap = bitmap, contentDescription = null, modifier = Modifier.size(40.dp))
+                Image(bitmap = bitmap, contentDescription = null, modifier = Modifier.size(36.dp))
             } else {
-                Box(modifier = Modifier.size(40.dp))
+                Box(modifier = Modifier.size(36.dp))
             }
-            Column(modifier = Modifier.padding(start = 16.dp)) {
-                Text(entry.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(
-                    entry.appLabel,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.outline,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+            Text(
+                entry.label,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 16.dp)
+            )
         }
     }
 
-    private fun iconBitmapFor(entry: Entry, sizePx: Int = 108): Bitmap? = try {
+    private fun shortcutInfoFor(entry: Entry): ShortcutInfo? = try {
         val query = LauncherApps.ShortcutQuery()
             .setPackage(entry.packageName)
             .setShortcutIds(listOf(entry.shortcutId))
@@ -171,14 +248,28 @@ class PickShortcutActivity : ComponentActivity() {
                     LauncherApps.ShortcutQuery.FLAG_MATCH_DYNAMIC or
                     LauncherApps.ShortcutQuery.FLAG_MATCH_PINNED
             )
-        val info: ShortcutInfo? =
-            launcherApps.getShortcuts(query, Process.myUserHandle())?.firstOrNull()
-        info?.let {
-            launcherApps.getShortcutIconDrawable(it, resources.displayMetrics.densityDpi)
-                ?.toBitmap(sizePx, sizePx)
-        }
+        launcherApps.getShortcuts(query, Process.myUserHandle())?.firstOrNull()
     } catch (e: Exception) {
         null
+    }
+
+    private fun appIconBitmap(packageName: String, sizePx: Int = 108): Bitmap? = try {
+        packageManager.getApplicationIcon(packageName).toBitmap(sizePx, sizePx)
+    } catch (e: Exception) {
+        null
+    }
+
+    /** The shortcut's own icon, falling back to its source app's icon. */
+    private fun entryIconBitmap(entry: Entry, sizePx: Int = 108): Bitmap? {
+        val shortcutIcon = try {
+            shortcutInfoFor(entry)?.let {
+                launcherApps.getShortcutIconDrawable(it, resources.displayMetrics.densityDpi)
+                    ?.toBitmap(sizePx, sizePx)
+            }
+        } catch (e: Exception) {
+            null
+        }
+        return shortcutIcon ?: appIconBitmap(entry.packageName, sizePx)
     }
 
     private fun returnResult(entry: Entry) {
@@ -190,7 +281,9 @@ class PickShortcutActivity : ComponentActivity() {
         val result = Intent()
             .putExtra(Intent.EXTRA_SHORTCUT_INTENT, fireIntent)
             .putExtra(Intent.EXTRA_SHORTCUT_NAME, entry.label)
-        iconBitmapFor(entry, 96)?.let { result.putExtra(Intent.EXTRA_SHORTCUT_ICON, it) }
+        // Hand the host the source shortcut's icon (or its app's icon) so the
+        // bound shortcut doesn't wear our launcher's icon.
+        entryIconBitmap(entry, 192)?.let { result.putExtra(Intent.EXTRA_SHORTCUT_ICON, it) }
 
         setResult(RESULT_OK, result)
         finish()

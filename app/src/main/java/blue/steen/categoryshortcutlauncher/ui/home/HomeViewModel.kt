@@ -57,12 +57,27 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         query.value = q
     }
 
+    /** Bumped when hardware-keyboard type-ahead wants the search field focused. */
+    val searchFocusRequests = MutableStateFlow(0)
+
+    /** Kept in sync by the UI so the activity knows whether to intercept keys. */
+    @Volatile
+    var searchFocused: Boolean = false
+
+    fun typeAhead(c: Char) {
+        query.value += c
+        searchFocusRequests.value += 1
+    }
+
     fun launch(item: ItemEntity) {
         viewModelScope.launch {
             val error = withContext(Dispatchers.IO) { repo.inventory.launch(item) }
-            if (error != null) _events.emit(error)
+            if (error != null) _events.emit(error) else query.value = ""
         }
     }
+
+    /** Synchronous cache hit — avoids an async hop (and placeholder flash) while scrolling. */
+    fun cachedIcon(item: ItemEntity): ImageBitmap? = repo.inventory.cachedIcon(item)
 
     suspend fun iconFor(item: ItemEntity): ImageBitmap? =
         withContext(Dispatchers.IO) { repo.inventory.iconFor(item) }

@@ -3,6 +3,7 @@ package com.agnostic.apollo.taskerlaunchershortcut
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.view.KeyEvent
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -53,6 +54,24 @@ class LauncherHomeActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    /**
+     * Hardware-keyboard type-ahead: typing a letter or digit anywhere on the
+     * homescreen focuses the search field and starts filtering with it.
+     */
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN &&
+            !viewModel.searchFocused &&
+            !event.isCtrlPressed && !event.isAltPressed && !event.isMetaPressed
+        ) {
+            val code = event.unicodeChar
+            if (code != 0 && Character.isLetterOrDigit(code)) {
+                viewModel.typeAhead(code.toChar())
+                return true
+            }
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     override fun onNewIntent(intent: Intent) {

@@ -37,6 +37,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -45,6 +46,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.style.TextAlign
@@ -99,6 +112,20 @@ private fun TopBar(viewModel: HomeViewModel, menuActions: HomeMenuActions) {
     val query by viewModel.query.collectAsState()
     var menuOpen by remember { mutableStateOf(false) }
     var newRegionDialog by remember { mutableStateOf(false) }
+    val focusRequester = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
+    val focusTick by viewModel.searchFocusRequests.collectAsState()
+
+    LaunchedEffect(focusTick) {
+        if (focusTick > 0) focusRequester.requestFocus()
+    }
+
+    // Mirror the query into a TextFieldValue so externally-set text (type-ahead,
+    // Clear, launch-reset) always leaves the cursor at the end.
+    var fieldValue by remember { mutableStateOf(TextFieldValue(query)) }
+    if (fieldValue.text != query) {
+        fieldValue = TextFieldValue(query, selection = TextRange(query.length))
+    }
 
     Surface(
         shape = RoundedCornerShape(16.dp),
@@ -111,9 +138,25 @@ private fun TopBar(viewModel: HomeViewModel, menuActions: HomeMenuActions) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             OutlinedTextField(
-                value = query,
-                onValueChange = viewModel::setQuery,
-                modifier = Modifier.weight(1f),
+                value = fieldValue,
+                onValueChange = { newValue ->
+                    fieldValue = newValue
+                    viewModel.setQuery(newValue.text)
+                },
+                modifier = Modifier
+                    .weight(1f)
+                    .focusRequester(focusRequester)
+                    .onFocusChanged { viewModel.searchFocused = it.isFocused }
+                    .onPreviewKeyEvent { event ->
+                        // Tab moves focus into the visible icons instead of
+                        // inserting a tab character.
+                        if (event.type == KeyEventType.KeyDown && event.key == Key.Tab) {
+                            focusManager.moveFocus(FocusDirection.Next)
+                            true
+                        } else {
+                            false
+                        }
+                    },
                 singleLine = true,
                 leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
                 placeholder = { Text("Filter apps") },
@@ -377,8 +420,11 @@ private fun AppCell(
     viewModel: HomeViewModel,
     onItemLongPress: (ItemEntity) -> Unit
 ) {
-    val icon by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, item.id, item.packageName) {
-        value = viewModel.iconFor(item)
+    // Serve cached icons synchronously so scrolled-back rows don't flash
+    // placeholders; only cold icons take the background hop.
+    val cached = remember(item.id, item.packageName) { viewModel.cachedIcon(item) }
+    val icon by produceState(cached, item.id, item.packageName) {
+        if (value == null) value = viewModel.iconFor(item)
     }
 
     Column(

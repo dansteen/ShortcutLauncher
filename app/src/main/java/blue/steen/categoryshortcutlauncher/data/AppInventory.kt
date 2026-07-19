@@ -45,6 +45,9 @@ class AppInventory(private val context: Context) {
     private fun cacheKey(item: ItemEntity) =
         "${item.kind}:${item.packageName}/${item.className}/${item.shortcutId}"
 
+    /** Non-blocking cache lookup; null if the icon hasn't been rendered yet. */
+    fun cachedIcon(item: ItemEntity): ImageBitmap? = iconCache.get(cacheKey(item))
+
     /** Blocking; call from a background dispatcher. */
     fun iconFor(item: ItemEntity): ImageBitmap? {
         val key = cacheKey(item)
