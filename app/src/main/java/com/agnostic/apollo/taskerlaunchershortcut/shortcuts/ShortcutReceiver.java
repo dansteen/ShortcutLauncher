@@ -114,6 +114,22 @@ public class ShortcutReceiver {
         return shortcutIntent.toUri(0);
     }
 
+    /**
+     * Converts an ACTION_CREATE_SHORTCUT activity result that carries a
+     * PinItemRequest (the modern form produced by
+     * ShortcutManager.createShortcutResultIntent(), used by apps targeting
+     * API 26+) into a deep shortcut intent Uri. Returns null if the result
+     * does not contain a valid shortcut pin request.
+     */
+    @RequiresApi(api = Build.VERSION_CODES.O)
+    public static String convertPinItemRequestResultToUri(Context context, Intent intent) {
+        ShortcutInfo shortcutInfo = createShortcutInfoFromPinItemRequest(context, getPinItemRequest(intent));
+        if (shortcutInfo == null)
+            return null;
+        Intent shortcutIntent = ShortcutsLab.get(context).createDeepShortcutFromShortcutInfo(shortcutInfo);
+        return shortcutIntent == null ? null : shortcutIntent.toUri(0);
+    }
+
     @RequiresApi(api = Build.VERSION_CODES.O)
     private static ShortcutInfo createShortcutInfoFromPinItemRequest(Context context, LauncherApps.PinItemRequest request) {
         if (request != null &&

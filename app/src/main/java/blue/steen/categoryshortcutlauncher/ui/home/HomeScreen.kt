@@ -1,33 +1,36 @@
 package blue.steen.categoryshortcutlauncher.ui.home
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -42,7 +45,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -62,6 +66,8 @@ data class HomeMenuActions(
     val onChangeLauncher: () -> Unit
 )
 
+private const val ROW_UNITS = 6
+
 @Composable
 fun LauncherTheme(content: @Composable () -> Unit) {
     val colors = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()
@@ -71,7 +77,8 @@ fun LauncherTheme(content: @Composable () -> Unit) {
 @Composable
 fun HomeScreen(viewModel: HomeViewModel, menuActions: HomeMenuActions) {
     LauncherTheme {
-        Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        // Transparent root: the system wallpaper shows through between cards.
+        Box(modifier = Modifier.fillMaxSize()) {
             Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
                 TopBar(viewModel, menuActions)
                 RegionList(viewModel)
@@ -80,47 +87,66 @@ fun HomeScreen(viewModel: HomeViewModel, menuActions: HomeMenuActions) {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun cardColor(): Color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f)
+
+@Composable
+private fun cardBorder(): BorderStroke =
+    BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+
 @Composable
 private fun TopBar(viewModel: HomeViewModel, menuActions: HomeMenuActions) {
     val query by viewModel.query.collectAsState()
     var menuOpen by remember { mutableStateOf(false) }
     var newRegionDialog by remember { mutableStateOf(false) }
 
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = cardColor(),
+        border = cardBorder(),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)
     ) {
-        OutlinedTextField(
-            value = query,
-            onValueChange = viewModel::setQuery,
-            modifier = Modifier.weight(1f),
-            singleLine = true,
-            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-            placeholder = { Text("Filter apps") },
-            trailingIcon = if (query.isNotEmpty()) {
-                {
-                    TextButton(onClick = { viewModel.setQuery("") }) { Text("Clear") }
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedTextField(
+                value = query,
+                onValueChange = viewModel::setQuery,
+                modifier = Modifier.weight(1f),
+                singleLine = true,
+                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                placeholder = { Text("Filter apps") },
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = Color.Transparent,
+                    unfocusedContainerColor = Color.Transparent,
+                    focusedBorderColor = Color.Transparent,
+                    unfocusedBorderColor = Color.Transparent
+                ),
+                trailingIcon = if (query.isNotEmpty()) {
+                    {
+                        TextButton(onClick = { viewModel.setQuery("") }) { Text("Clear") }
+                    }
+                } else null
+            )
+            Box {
+                IconButton(onClick = { menuOpen = true }) {
+                    Icon(Icons.Filled.MoreVert, contentDescription = "Menu")
                 }
-            } else null
-        )
-        Box {
-            IconButton(onClick = { menuOpen = true }) {
-                Icon(Icons.Filled.MoreVert, contentDescription = "Menu")
-            }
-            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                DropdownMenuItem(
-                    text = { Text("New region") },
-                    onClick = { menuOpen = false; newRegionDialog = true }
-                )
-                DropdownMenuItem(
-                    text = { Text("Search shortcuts") },
-                    onClick = { menuOpen = false; menuActions.onSearchShortcuts() }
-                )
-                DropdownMenuItem(
-                    text = { Text("Change default launcher") },
-                    onClick = { menuOpen = false; menuActions.onChangeLauncher() }
-                )
+                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    DropdownMenuItem(
+                        text = { Text("New region") },
+                        onClick = { menuOpen = false; newRegionDialog = true }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Search shortcuts") },
+                        onClick = { menuOpen = false; menuActions.onSearchShortcuts() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Change default launcher") },
+                        onClick = { menuOpen = false; menuActions.onChangeLauncher() }
+                    )
+                }
             }
         }
     }
@@ -138,21 +164,76 @@ private fun TopBar(viewModel: HomeViewModel, menuActions: HomeMenuActions) {
     }
 }
 
+/** Width units (out of ROW_UNITS) a region wants, based on how many items it holds. */
+private fun unitsFor(count: Int): Int = when {
+    count <= 4 -> 2
+    count <= 12 -> 3
+    else -> 4
+}
+
+private data class PackedRow(val entries: List<Pair<HomeViewModel.RegionUi, Int>>)
+
+/**
+ * Greedy first-fit shelf packing: walk regions in display order, pulling later
+ * regions forward when they fit the space left in the current row. The Hidden
+ * region never gets pulled forward and always lands in its own final row.
+ * Row weights stretch entries so every row spans the full width.
+ */
+private fun packRows(regions: List<HomeViewModel.RegionUi>): List<PackedRow> {
+    val visible = regions.filter { it.region.kind != RegionKind.HIDDEN }.toMutableList()
+    val hidden = regions.filter { it.region.kind == RegionKind.HIDDEN }
+    val rows = mutableListOf<PackedRow>()
+    while (visible.isNotEmpty()) {
+        var space = ROW_UNITS
+        val row = mutableListOf<Pair<HomeViewModel.RegionUi, Int>>()
+        var i = 0
+        while (i < visible.size && space > 0) {
+            val units = unitsFor(visible[i].items.size)
+            if (units <= space) {
+                row.add(visible.removeAt(i) to units)
+                space -= units
+            } else {
+                i++
+            }
+        }
+        rows.add(PackedRow(row))
+    }
+    hidden.forEach { rows.add(PackedRow(listOf(it to ROW_UNITS))) }
+    return rows
+}
+
 @Composable
 private fun RegionList(viewModel: HomeViewModel) {
     val regions by viewModel.regions.collectAsState()
     var menuItem by remember { mutableStateOf<ItemEntity?>(null) }
+    val rows = remember(regions) { packRows(regions) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 8.dp, end = 8.dp, bottom = 24.dp)
+        contentPadding = PaddingValues(start = 4.dp, end = 4.dp, bottom = 24.dp)
     ) {
-        items(items = regions, key = { it.region.id }) { regionUi ->
-            RegionSection(
-                regionUi = regionUi,
-                viewModel = viewModel,
-                onItemLongPress = { menuItem = it }
-            )
+        items(
+            items = rows,
+            key = { row -> row.entries.joinToString("_") { it.first.region.id.toString() } }
+        ) { row ->
+            val rowUnits = row.entries.sumOf { it.second }
+            Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+                row.entries.forEach { (regionUi, units) ->
+                    Box(
+                        modifier = Modifier
+                            .weight(units.toFloat())
+                            .fillMaxHeight()
+                            .padding(4.dp)
+                    ) {
+                        RegionCard(
+                            regionUi = regionUi,
+                            widthFraction = units.toFloat() / rowUnits,
+                            viewModel = viewModel,
+                            onItemLongPress = { menuItem = it }
+                        )
+                    }
+                }
+            }
         }
     }
 
@@ -170,8 +251,9 @@ private fun iconSizeFor(count: Int): Dp = when {
 }
 
 @Composable
-private fun RegionSection(
+private fun RegionCard(
     regionUi: HomeViewModel.RegionUi,
+    widthFraction: Float,
     viewModel: HomeViewModel,
     onItemLongPress: (ItemEntity) -> Unit
 ) {
@@ -179,54 +261,63 @@ private fun RegionSection(
     var headerMenu by remember { mutableStateOf(false) }
     var renameDialog by remember { mutableStateOf(false) }
 
-    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = region.label,
-                style = MaterialTheme.typography.titleMedium,
-                color = if (region.kind == RegionKind.HIDDEN)
-                    MaterialTheme.colorScheme.outline
-                else
-                    MaterialTheme.colorScheme.primary,
-                modifier = Modifier.weight(1f)
-            )
-            Text(
-                text = regionUi.items.size.toString(),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.outline
-            )
-            Box {
-                IconButton(onClick = { headerMenu = true }) {
-                    Icon(
-                        Icons.Filled.MoreVert,
-                        contentDescription = "Region menu",
-                        tint = MaterialTheme.colorScheme.outline
-                    )
-                }
-                DropdownMenu(expanded = headerMenu, onDismissRequest = { headerMenu = false }) {
-                    if (region.kind != RegionKind.HIDDEN) {
-                        DropdownMenuItem(
-                            text = { Text("Move up") },
-                            onClick = { headerMenu = false; viewModel.shiftRegion(region, up = true) }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Move down") },
-                            onClick = { headerMenu = false; viewModel.shiftRegion(region, up = false) }
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = cardColor(),
+        border = cardBorder(),
+        modifier = Modifier.fillMaxSize()
+    ) {
+        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = region.label,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = if (region.kind == RegionKind.HIDDEN)
+                        MaterialTheme.colorScheme.outline
+                    else
+                        MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = regionUi.items.size.toString(),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.outline
+                )
+                Box {
+                    IconButton(onClick = { headerMenu = true }) {
+                        Icon(
+                            Icons.Filled.MoreVert,
+                            contentDescription = "Region menu",
+                            tint = MaterialTheme.colorScheme.outline
                         )
                     }
-                    if (viewModel.canRename(region)) {
-                        DropdownMenuItem(
-                            text = { Text("Rename") },
-                            onClick = { headerMenu = false; renameDialog = true }
-                        )
+                    DropdownMenu(expanded = headerMenu, onDismissRequest = { headerMenu = false }) {
+                        if (region.kind != RegionKind.HIDDEN) {
+                            DropdownMenuItem(
+                                text = { Text("Move up") },
+                                onClick = { headerMenu = false; viewModel.shiftRegion(region, up = true) }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Move down") },
+                                onClick = { headerMenu = false; viewModel.shiftRegion(region, up = false) }
+                            )
+                        }
+                        if (viewModel.canRename(region)) {
+                            DropdownMenuItem(
+                                text = { Text("Rename") },
+                                onClick = { headerMenu = false; renameDialog = true }
+                            )
+                        }
                     }
                 }
             }
+            IconGrid(regionUi.items, widthFraction, viewModel, onItemLongPress)
         }
-        IconGrid(regionUi.items, viewModel, onItemLongPress)
     }
 
     if (renameDialog) {
@@ -246,29 +337,32 @@ private fun RegionSection(
 @Composable
 private fun IconGrid(
     items: List<ItemEntity>,
+    widthFraction: Float,
     viewModel: HomeViewModel,
     onItemLongPress: (ItemEntity) -> Unit
 ) {
     val iconSize = iconSizeFor(items.size)
-    val cellWidth = iconSize + 20.dp
-    val minCellWidth = if (cellWidth < 64.dp) 64.dp else cellWidth
+    val cellWidth = (iconSize + 20.dp).coerceAtLeast(64.dp)
 
-    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-        val columns = (maxWidth / minCellWidth).toInt().coerceAtLeast(1)
-        Column(modifier = Modifier.fillMaxWidth()) {
-            items.chunked(columns).forEach { rowItems ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.Start
-                ) {
-                    rowItems.forEach { item ->
-                        Box(modifier = Modifier.weight(1f).padding(2.dp)) {
-                            AppCell(item, iconSize, viewModel, onItemLongPress)
-                        }
+    // Deterministic column count from the card's share of the screen width;
+    // avoids subcompose layouts, which can't sit inside intrinsic-height rows.
+    val screenWidth = LocalConfiguration.current.screenWidthDp.dp
+    val cardWidth = (screenWidth - 16.dp) * widthFraction - 20.dp
+    val columns = (cardWidth / cellWidth).toInt().coerceAtLeast(1)
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        items.chunked(columns).forEach { rowItems ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Start
+            ) {
+                rowItems.forEach { item ->
+                    Box(modifier = Modifier.weight(1f).padding(2.dp)) {
+                        AppCell(item, iconSize, viewModel, onItemLongPress)
                     }
-                    repeat(columns - rowItems.size) {
-                        Box(modifier = Modifier.weight(1f))
-                    }
+                }
+                repeat(columns - rowItems.size) {
+                    Box(modifier = Modifier.weight(1f))
                 }
             }
         }

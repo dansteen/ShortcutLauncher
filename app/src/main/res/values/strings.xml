@@ -19,6 +19,7 @@
     <string name="search_shortcuts">Search Shortcuts</string>
     <string name="no_shortcuts">No Shortcuts</string>
     <string name="shortcut_chooser">Shortcut Chooser</string>
+    <string name="fire_app_shortcut">Fire app shortcut</string>
     <string name="shortcut_icon">Shortcut Icon</string>
     <string name="shortcut_label">Shortcut Label</string>
     <string name="app_label">App Label</string>

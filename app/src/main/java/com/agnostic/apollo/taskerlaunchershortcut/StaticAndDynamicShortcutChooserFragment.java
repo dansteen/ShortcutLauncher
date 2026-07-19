@@ -381,6 +381,19 @@ public class StaticAndDynamicShortcutChooserFragment extends Fragment {
                     ShortcutChooserActivity.returnShortcutIntentUri(mContext, shortcut_intent.toUri(0));
                     return;
                 }
+
+                // Apps targeting API 26+ return a PinItemRequest built by
+                // ShortcutManager.createShortcutResultIntent() instead of the
+                // legacy EXTRA_SHORTCUT_INTENT extra.
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                    String shortcutIntentUri = com.agnostic.apollo.taskerlaunchershortcut.shortcuts.ShortcutReceiver
+                            .convertPinItemRequestResultToUri(mContext, intent);
+                    if (shortcutIntentUri != null) {
+                        Logger.logDebug(mContext, "Shortcut Intent Uri From PinItemRequest: \"" + shortcutIntentUri);
+                        ShortcutChooserActivity.returnShortcutIntentUri(mContext, shortcutIntentUri);
+                        return;
+                    }
+                }
             }
 
             Logger.logErrorAndShowToast(mContext, "Invalid Shortcut Intent Returned By App");
