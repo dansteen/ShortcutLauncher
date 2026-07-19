@@ -1,8 +1,8 @@
 <resources>
-    <string name="app_name">TaskerLauncherShortcut</string>
+    <string name="app_name">CategoryShortcutLauncher</string>
 
     <!-- Name of the plug-in that appears in Locale -->
-    <string name="plugin_name">TaskerLauncherShortcut</string>
+    <string name="plugin_name">CategoryShortcutLauncher</string>
 
     <!-- Hint text in the toast edit text -->
     <string name="message_hint">Shortcut Intent Uri</string>

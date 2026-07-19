@@ -1,2 +1,2 @@
 include ':app', ':annotationLib', ':assertionLib', ':pluginApiLib', ':pluginClientSdkLib', ':pluginHostSdkLib', ':spackleLib'
-rootProject.name='TaskerLauncherShortcut'
+rootProject.name='CategoryShortcutLauncher'

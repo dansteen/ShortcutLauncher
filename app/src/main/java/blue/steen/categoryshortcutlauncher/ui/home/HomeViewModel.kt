@@ -1,0 +1,102 @@
+package blue.steen.categoryshortcutlauncher.ui.home
+
+import android.app.Application
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import blue.steen.categoryshortcutlauncher.data.ItemEntity
+import blue.steen.categoryshortcutlauncher.data.LauncherRepository
+import blue.steen.categoryshortcutlauncher.data.RegionEntity
+import blue.steen.categoryshortcutlauncher.data.RegionKind
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+class HomeViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val repo = LauncherRepository.get(application)
+
+    val query = MutableStateFlow("")
+
+    private val _events = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val events: SharedFlow<String> = _events
+
+    data class RegionUi(val region: RegionEntity, val items: List<ItemEntity>)
+
+    /** All regions (including empty ones) — used by the "Move to…" picker. */
+    val allRegions: StateFlow<List<RegionEntity>> = repo.observeRegions()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /** Populated regions with their (optionally filtered) items, in display order. */
+    val regions: StateFlow<List<RegionUi>> =
+        combine(repo.observeRegions(), repo.observeItems(), query) { regions, items, q ->
+            val byRegion = items.groupBy { it.regionId }
+            regions.mapNotNull { region ->
+                var list = byRegion[region.id].orEmpty()
+                if (q.isNotBlank()) list = list.filter { matches(it.label, q.trim()) }
+                if (list.isEmpty()) null else RegionUi(region, list)
+            }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    init {
+        repo.start()
+    }
+
+    private fun matches(label: String, q: String): Boolean =
+        label.startsWith(q, ignoreCase = true) ||
+            label.split(' ', '-', '_', '.').any { it.startsWith(q, ignoreCase = true) }
+
+    fun setQuery(q: String) {
+        query.value = q
+    }
+
+    fun launch(item: ItemEntity) {
+        viewModelScope.launch {
+            val error = withContext(Dispatchers.IO) { repo.inventory.launch(item) }
+            if (error != null) _events.emit(error)
+        }
+    }
+
+    suspend fun iconFor(item: ItemEntity): ImageBitmap? =
+        withContext(Dispatchers.IO) { repo.inventory.iconFor(item) }
+
+    fun moveItem(item: ItemEntity, regionId: Long) {
+        viewModelScope.launch { repo.moveItem(item.id, regionId) }
+    }
+
+    fun hideItem(item: ItemEntity) {
+        viewModelScope.launch { repo.hideItem(item.id) }
+    }
+
+    fun removeItem(item: ItemEntity) {
+        viewModelScope.launch { repo.removeItem(item.id) }
+    }
+
+    fun openAppInfo(item: ItemEntity) {
+        viewModelScope.launch(Dispatchers.IO) { repo.inventory.openAppDetails(item) }
+    }
+
+    fun createRegion(label: String) {
+        viewModelScope.launch {
+            repo.createCustomRegion(label)
+            _events.emit("Region \"$label\" created — move apps into it via long-press")
+        }
+    }
+
+    fun renameRegion(region: RegionEntity, label: String) {
+        viewModelScope.launch { repo.renameRegion(region.id, label) }
+    }
+
+    fun shiftRegion(region: RegionEntity, up: Boolean) {
+        viewModelScope.launch { repo.shiftRegion(region.id, up) }
+    }
+
+    fun canRename(region: RegionEntity): Boolean = region.kind == RegionKind.CUSTOM
+}

@@ -13,6 +13,9 @@ public class PinShortcutReceiver extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
+        // Persist as a homescreen item first (before the pin request is accepted),
+        // then run the original Tasker flow which converts it to an intent Uri.
+        blue.steen.categoryshortcutlauncher.data.PinPersist.persistPin(this, getIntent());
         ShortcutReceiver.processReceivedShortcutIntent(this, getIntent());
         finish();
     }
