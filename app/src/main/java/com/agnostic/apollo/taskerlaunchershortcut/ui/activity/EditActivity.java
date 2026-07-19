@@ -148,7 +148,7 @@ public final class EditActivity extends AbstractAppCompatPluginActivity {
         final String message = PluginBundleValues.getMessage(bundle);
 
         final int maxBlurbLength = getResources().getInteger(
-                R.integer.com_twofortyfouram_locale_sdk_client_maximum_blurb_length);
+                com.twofortyfouram.locale.sdk.client.R.integer.com_twofortyfouram_locale_sdk_client_maximum_blurb_length);
 
         if (message.length() > maxBlurbLength) {
             return message.substring(0, maxBlurbLength);

@@ -9,16 +9,7 @@ local.properties
 /.idea/navEditor.xml
 /.idea/assetWizardSettings.xml
 .DS_Store
-/build
+build/
 /captures
 .externalNativeBuild
 .cxx
-
-#ignore locale plugins symlinks/directories
-annotationLib
-assertionLib
-pluginApiLib
-pluginClientSdkLib
-pluginHostSdkLib
-spackleLib
-testLib

@@ -1,0 +1,11 @@
+apply plugin: 'com.android.library'
+
+android {
+    namespace 'com.twofortyfouram.annotation'
+    compileSdk 35
+    defaultConfig {
+        minSdk 29
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+    }
+    resourcePrefix 'com_twofortyfouram_annotation_'
+}

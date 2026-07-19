@@ -6,7 +6,6 @@
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools"
-    package="com.agnostic.apollo.taskerlaunchershortcut"
     android:installLocation="internalOnly">
 
     <uses-permission android:name="com.android.launcher.permission.INSTALL_SHORTCUT"/>
@@ -88,6 +87,7 @@
 
         <activity
             android:name=".LauncherHomeActivity"
+            android:exported="true"
             android:launchMode="singleTask"
             android:excludeFromRecents="true"
             android:label="@string/app_name">
@@ -101,7 +101,9 @@
         </activity>
 
         <activity
-            android:name=".FakeLauncherHome"  android:enabled="false">
+            android:name=".FakeLauncherHome"
+            android:exported="true"
+            android:enabled="false">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.HOME"/>
@@ -112,6 +114,7 @@
         <!-- Intent receiver used to install legacy shortcuts from other applications on Android < 8 -->
         <receiver
             android:name=".shortcuts.InstallShortcutReceiver"
+            android:exported="true"
             android:permission="com.android.launcher.permission.INSTALL_SHORTCUT">
             <intent-filter>
                 <action android:name="com.android.launcher.action.INSTALL_SHORTCUT" />
@@ -120,6 +123,7 @@
 
         <!-- Activity to process pin shortcuts requests from other applications on Android >= 8 -->
         <activity android:name=".shortcuts.PinShortcutReceiver"
+            android:exported="true"
             android:excludeFromRecents="true">
             <intent-filter>
                 <action android:name="android.content.pm.action.CONFIRM_PIN_SHORTCUT" />

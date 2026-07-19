@@ -121,15 +121,15 @@ public class LauncherHomeFragment extends Fragment {
 
     @Override
     public boolean onOptionsItemSelected(MenuItem item) {
-        switch (item.getItemId()) {
-            case R.id.menu_item_change_launcher:
-                LauncherUtils.changeDefaultLauncherInitiate(mContext);
-                return true;
-            case R.id.menu_item_search_shortcuts:
-                startActivity(ShortcutChooserActivity.newShortcutTypeChooserIntent(mContext).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-                return true;
-            default:
-                return super.onOptionsItemSelected(item);
+        int itemId = item.getItemId();
+        if (itemId == R.id.menu_item_change_launcher) {
+            LauncherUtils.changeDefaultLauncherInitiate(mContext);
+            return true;
+        } else if (itemId == R.id.menu_item_search_shortcuts) {
+            startActivity(ShortcutChooserActivity.newShortcutTypeChooserIntent(mContext).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            return true;
+        } else {
+            return super.onOptionsItemSelected(item);
         }
     }
 
