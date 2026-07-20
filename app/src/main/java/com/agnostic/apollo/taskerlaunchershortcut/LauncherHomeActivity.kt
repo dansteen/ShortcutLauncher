@@ -33,6 +33,17 @@ class LauncherHomeActivity : ComponentActivity() {
                         startActivity(
                             Intent(this, blue.steen.categoryshortcutlauncher.keys.KeyboardShortcutsActivity::class.java)
                         )
+                    },
+                    onConsole = {
+                        startActivity(
+                            Intent(this, blue.steen.categoryshortcutlauncher.console.ConsoleActivity::class.java)
+                        )
+                    },
+                    onSetWallpaper = {
+                        // Android owns the wallpaper; just open its chooser.
+                        startActivity(
+                            Intent.createChooser(Intent(Intent.ACTION_SET_WALLPAPER), "Set wallpaper")
+                        )
                     }
                 )
             )

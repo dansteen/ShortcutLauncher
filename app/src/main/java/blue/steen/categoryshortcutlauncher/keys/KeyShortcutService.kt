@@ -77,6 +77,9 @@ class KeyShortcutService : AccessibilityService() {
     private fun runAction(binding: KeyBindingEntity) {
         when (binding.actionType) {
             KeyActionType.LAUNCH -> launchApp(binding)
+            KeyActionType.CONSOLE -> tryStart(
+                Intent(this, blue.steen.categoryshortcutlauncher.console.ConsoleActivity::class.java)
+            )
             KeyActionType.CONTEXT -> {
                 KeyShortcutRepository.get(this).activateContext(binding.targetContextId)
                 val context = binding.targetContextId?.let { contextsById[it] }

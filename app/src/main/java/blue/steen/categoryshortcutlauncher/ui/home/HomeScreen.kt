@@ -99,7 +99,9 @@ import blue.steen.categoryshortcutlauncher.data.RegionKind
 /** Extra top-level actions provided by the host activity. */
 data class HomeMenuActions(
     val onChangeLauncher: () -> Unit,
-    val onKeyboardShortcuts: () -> Unit
+    val onKeyboardShortcuts: () -> Unit,
+    val onConsole: () -> Unit,
+    val onSetWallpaper: () -> Unit
 )
 
 private const val ROW_UNITS = 6
@@ -221,12 +223,20 @@ private fun TopBar(
                 }
                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                     DropdownMenuItem(
+                        text = { Text("Console") },
+                        onClick = { menuOpen = false; menuActions.onConsole() }
+                    )
+                    DropdownMenuItem(
                         text = { Text("New region") },
                         onClick = { menuOpen = false; newRegionDialog = true }
                     )
                     DropdownMenuItem(
                         text = { Text("Optimize layout") },
                         onClick = { menuOpen = false; viewModel.repackLayout() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Set wallpaper") },
+                        onClick = { menuOpen = false; menuActions.onSetWallpaper() }
                     )
                     DropdownMenuItem(
                         text = { Text("Keyboard shortcuts") },

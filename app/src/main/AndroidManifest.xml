@@ -116,6 +116,18 @@
             android:exported="false"
             android:label="@string/keyboard_shortcuts"/>
 
+        <!-- Quick console: translucent overlay for launching apps, math,
+             unit conversions, and timezones. Own task + excluded from
+             recents so key-combo invocations over other apps stay clean. -->
+        <activity
+            android:name="blue.steen.categoryshortcutlauncher.console.ConsoleActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:autoRemoveFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@style/ConsoleTheme"
+            android:windowSoftInputMode="adjustResize|stateVisible"/>
+
         <!-- Filters hardware key events system-wide so bindings work even when
              the launcher is not frontmost. -->
         <service

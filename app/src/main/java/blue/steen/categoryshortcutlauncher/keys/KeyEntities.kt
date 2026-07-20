@@ -21,6 +21,7 @@ data class KeyContextEntity(
 
 object KeyActionType {
     const val LAUNCH = "LAUNCH"
+    const val CONSOLE = "CONSOLE"
     const val CONTEXT = "CONTEXT"
     const val APP_SHORTCUT = "APP_SHORTCUT"
     const val TASKER = "TASKER"

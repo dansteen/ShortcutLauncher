@@ -92,6 +92,7 @@ import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.ViewCarousel
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.automirrored.filled.VolumeDown
@@ -127,7 +128,8 @@ class KeyboardShortcutsActivity : ComponentActivity() {
         ActionSection(
             "Apps", listOf(
                 ActionDef(KeyActionType.LAUNCH, "Launch app", Icons.Filled.Apps, true),
-                ActionDef(KeyActionType.APP_SHORTCUT, "Launch app shortcut", Icons.Filled.AppShortcut, true)
+                ActionDef(KeyActionType.APP_SHORTCUT, "Launch app shortcut", Icons.Filled.AppShortcut, true),
+                ActionDef(KeyActionType.CONSOLE, "Open console", Icons.Filled.Terminal, false)
             )
         ),
         ActionSection(
