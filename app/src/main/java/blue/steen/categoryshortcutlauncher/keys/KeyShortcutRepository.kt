@@ -38,12 +38,24 @@ class KeyShortcutRepository private constructor(context: Context) {
             resolved
         }
 
+    /**
+     * While true (the Detect-keys modal is open) the accessibility service
+     * passes every key event through unmatched — otherwise pressing the combo
+     * being captured would fire whatever it's currently bound to.
+     */
+    @Volatile
+    var suspendMatching: Boolean = false
+
     fun activateContext(contextId: Long?) {
         _activeContextId.value = contextId
         prefs.edit().putLong(PREF_ACTIVE, contextId ?: -1L).apply()
     }
 
-    suspend fun addContext(name: String): Long = dao.insertContext(KeyContextEntity(name = name))
+    suspend fun addContext(name: String, icon: String? = null): Long =
+        dao.insertContext(KeyContextEntity(name = name, icon = icon))
+
+    suspend fun updateContext(id: Long, name: String, icon: String?) =
+        dao.updateContext(id, name, icon)
 
     /**
      * Deletes a context. Its own bindings either migrate to global or are

@@ -8,11 +8,15 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import kotlinx.coroutines.flow.Flow
 
-/** A named set of key bindings; at most one context is active at a time. */
+/**
+ * A named set of key bindings; at most one context is active at a time.
+ * [icon] is an emoji flashed on screen when the context activates.
+ */
 @Entity(tableName = "key_contexts")
 data class KeyContextEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
-    val name: String
+    val name: String,
+    val icon: String? = null
 )
 
 object KeyActionType {
@@ -70,6 +74,9 @@ interface KeyDao {
 
     @Insert
     suspend fun insertContext(context: KeyContextEntity): Long
+
+    @Query("UPDATE key_contexts SET name = :name, icon = :icon WHERE id = :id")
+    suspend fun updateContext(id: Long, name: String, icon: String?)
 
     @Query("DELETE FROM key_contexts WHERE id = :id")
     suspend fun deleteContext(id: Long)

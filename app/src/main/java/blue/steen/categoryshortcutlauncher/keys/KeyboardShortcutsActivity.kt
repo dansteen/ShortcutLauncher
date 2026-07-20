@@ -170,6 +170,12 @@ class KeyboardShortcutsActivity : ComponentActivity() {
 
     private val allActionDefs get() = actionSections.flatMap { it.actions }
 
+    /** Emoji choices for a context's activation-flash icon. */
+    private val contextIconChoices = listOf(
+        "💼", "🏠", "🎮", "🌐", "👤", "⚡", "🎵", "🛠️",
+        "⭐", "❤️", "🔒", "📚", "✈️", "🧪", "💬", "🎨"
+    )
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val repo = KeyShortcutRepository.get(this)
@@ -228,6 +234,7 @@ class KeyboardShortcutsActivity : ComponentActivity() {
 
         var selectedContext by remember { mutableStateOf<Long?>(null) }
         var addContextDialog by remember { mutableStateOf(false) }
+        var editContext by remember { mutableStateOf<KeyContextEntity?>(null) }
         var showContextInfo by remember { mutableStateOf(false) }
         var confirmDeleteContext by remember { mutableStateOf<KeyContextEntity?>(null) }
 
@@ -274,7 +281,9 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                         selected = selectedContext == context.id,
                         onClick = { selectedContext = context.id },
                         label = {
-                            Text(if (activeId == context.id) "${context.name} (active)" else context.name)
+                            val name =
+                                if (activeId == context.id) "${context.name} (active)" else context.name
+                            Text(listOfNotNull(context.icon, name).joinToString(" "))
                         },
                         trailingIcon = {
                             Icon(
@@ -301,6 +310,9 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (selectedContext != null) {
+                        TextButton(onClick = {
+                            editContext = contexts.firstOrNull { it.id == selectedContext }
+                        }) { Text("Edit") }
                         TextButton(onClick = { repo.activateContext(selectedContext) }) { Text("Set active") }
                     } else if (activeId != null) {
                         TextButton(onClick = { repo.activateContext(null) }) { Text("Deactivate") }
@@ -359,18 +371,30 @@ class KeyboardShortcutsActivity : ComponentActivity() {
         }
 
         if (addContextDialog) {
-            var name by remember { mutableStateOf("") }
-            AlertDialog(
-                onDismissRequest = { addContextDialog = false },
-                title = { Text("New context") },
-                text = { OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true) },
-                confirmButton = {
-                    TextButton(onClick = {
-                        addContextDialog = false
-                        if (name.isNotBlank()) scope.launch { repo.addContext(name.trim()) }
-                    }) { Text("Create") }
+            ContextDialog(
+                title = "New context",
+                initialName = "",
+                initialIcon = null,
+                confirmLabel = "Create",
+                onSave = { name, icon ->
+                    addContextDialog = false
+                    scope.launch { repo.addContext(name, icon) }
                 },
-                dismissButton = { TextButton(onClick = { addContextDialog = false }) { Text("Cancel") } }
+                onCancel = { addContextDialog = false }
+            )
+        }
+
+        editContext?.let { context ->
+            ContextDialog(
+                title = "Edit context",
+                initialName = context.name,
+                initialIcon = context.icon,
+                confirmLabel = "Save",
+                onSave = { name, icon ->
+                    editContext = null
+                    scope.launch { repo.updateContext(context.id, name, icon) }
+                },
+                onCancel = { editContext = null }
             )
         }
 
@@ -623,7 +647,7 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                     FilterChip(
                         selected = editorContextId == context.id,
                         onClick = { editorContextId = context.id },
-                        label = { Text(context.name) }
+                        label = { Text(listOfNotNull(context.icon, context.name).joinToString(" ")) }
                     )
                 }
             }
@@ -737,7 +761,7 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                         LazyColumn(modifier = Modifier.height(300.dp)) {
                             items(contexts, key = { it.id }) { ctx ->
                                 Text(
-                                    ctx.name,
+                                    listOfNotNull(ctx.icon, ctx.name).joinToString(" "),
                                     style = MaterialTheme.typography.bodyLarge,
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -891,6 +915,65 @@ class KeyboardShortcutsActivity : ComponentActivity() {
         )
     }
 
+    /** Create/edit a context: name plus an optional emoji icon for the activation flash. */
+    @OptIn(ExperimentalLayoutApi::class)
+    @Composable
+    private fun ContextDialog(
+        title: String,
+        initialName: String,
+        initialIcon: String?,
+        confirmLabel: String,
+        onSave: (String, String?) -> Unit,
+        onCancel: () -> Unit
+    ) {
+        var name by remember { mutableStateOf(initialName) }
+        var icon by remember { mutableStateOf(initialIcon) }
+        AlertDialog(
+            onDismissRequest = onCancel,
+            title = { Text(title) },
+            text = {
+                Column {
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        singleLine = true,
+                        placeholder = { Text("Name") }
+                    )
+                    Text(
+                        "Icon — flashed on screen when the context activates",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.outline,
+                        modifier = Modifier.padding(top = 12.dp, bottom = 4.dp)
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        contextIconChoices.forEach { choice ->
+                            Text(
+                                choice,
+                                style = MaterialTheme.typography.headlineSmall,
+                                modifier = Modifier
+                                    .background(
+                                        if (icon == choice) MaterialTheme.colorScheme.primaryContainer
+                                        else MaterialTheme.colorScheme.surface,
+                                        RoundedCornerShape(8.dp)
+                                    )
+                                    // Tapping the selected icon again clears it.
+                                    .clickable { icon = if (icon == choice) null else choice }
+                                    .padding(6.dp)
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = name.isNotBlank(),
+                    onClick = { onSave(name.trim(), icon) }
+                ) { Text(confirmLabel) }
+            },
+            dismissButton = { TextButton(onClick = onCancel) { Text("Cancel") } }
+        )
+    }
+
     @Composable
     private fun AppPickDialog(
         apps: List<AppRow>,
@@ -927,6 +1010,15 @@ class KeyboardShortcutsActivity : ComponentActivity() {
     @Composable
     private fun DetectKeysDialog(onDetected: (Int, Int) -> Unit, onCancel: () -> Unit) {
         val captureFocus = remember { FocusRequester() }
+        // While this modal is open the accessibility service must pass every
+        // key through unmatched: the combo being captured may be bound in the
+        // currently active context (or globally) and would otherwise fire
+        // that action instead of being detected.
+        val repo = remember { KeyShortcutRepository.get(this@KeyboardShortcutsActivity) }
+        DisposableEffect(Unit) {
+            repo.suspendMatching = true
+            onDispose { repo.suspendMatching = false }
+        }
         AlertDialog(
             onDismissRequest = onCancel,
             title = { Text("Detect keys") },

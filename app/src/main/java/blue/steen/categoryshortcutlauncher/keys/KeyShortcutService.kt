@@ -5,14 +5,20 @@ import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.LauncherApps
+import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Process
+import android.view.Gravity
 import android.view.KeyEvent
+import android.view.View
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.TextView
 import android.widget.Toast
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -30,8 +36,9 @@ class KeyShortcutService : AccessibilityService() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var bindings: Map<Pair<Int, Int>, KeyBindingEntity> = emptyMap()
-    private var contextNames: Map<Long, String> = emptyMap()
+    private var contextsById: Map<Long, KeyContextEntity> = emptyMap()
     private val consumedDowns = mutableSetOf<Int>()
+    private var flashView: View? = null
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -44,7 +51,7 @@ class KeyShortcutService : AccessibilityService() {
         }
         scope.launch {
             repo.observeContexts().collect { list ->
-                contextNames = list.associate { it.id to it.name }
+                contextsById = list.associateBy { it.id }
             }
         }
     }
@@ -54,6 +61,10 @@ class KeyShortcutService : AccessibilityService() {
             return consumedDowns.remove(event.keyCode)
         }
         if (event.action != KeyEvent.ACTION_DOWN) return false
+
+        // Detect-keys modal open: pass everything through unmatched so the
+        // combo being captured can't fire an existing binding.
+        if (KeyShortcutRepository.get(this).suspendMatching) return false
 
         val combo = event.keyCode to KeyShortcutRepository.normalizeMeta(event.metaState)
         val binding = bindings[combo] ?: return false
@@ -67,8 +78,8 @@ class KeyShortcutService : AccessibilityService() {
             KeyActionType.LAUNCH -> launchApp(binding)
             KeyActionType.CONTEXT -> {
                 KeyShortcutRepository.get(this).activateContext(binding.targetContextId)
-                val name = binding.targetContextId?.let { contextNames[it] } ?: "none"
-                Toast.makeText(this, "Context: $name", Toast.LENGTH_SHORT).show()
+                val context = binding.targetContextId?.let { contextsById[it] }
+                flashContext(context?.icon, context?.name ?: "none")
             }
             KeyActionType.APP_SHORTCUT -> {
                 val argument = binding.argument ?: return
@@ -177,6 +188,60 @@ class KeyShortcutService : AccessibilityService() {
         }
     }
 
+    /**
+     * Briefly (100ms) shows the context's icon in the bottom-left corner —
+     * the a11y-service overlay type needs no extra permission. Falls back to
+     * the context name when no icon is set.
+     */
+    private fun flashContext(icon: String?, name: String) {
+        val windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        flashView?.let { runCatching { windowManager.removeView(it) } }
+        flashView = null
+        val density = resources.displayMetrics.density
+        val view = TextView(this).apply {
+            if (icon != null) {
+                text = icon
+                textSize = 44f
+            } else {
+                text = name
+                textSize = 18f
+                setTextColor(0xFFFFFFFF.toInt())
+                val padH = (12 * density).toInt()
+                val padV = (6 * density).toInt()
+                setPadding(padH, padV, padH, padV)
+                background = GradientDrawable().apply {
+                    setColor(0xCC202020.toInt())
+                    cornerRadius = 12 * density
+                }
+            }
+        }
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.BOTTOM or Gravity.START
+            x = (24 * density).toInt()
+            y = (24 * density).toInt()
+        }
+        try {
+            windowManager.addView(view, params)
+        } catch (e: Exception) {
+            return
+        }
+        flashView = view
+        scope.launch {
+            delay(100)
+            if (flashView === view) {
+                flashView = null
+                runCatching { windowManager.removeView(view) }
+            }
+        }
+    }
+
     private fun focusedInput(): AccessibilityNodeInfo? =
         rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
 
@@ -198,6 +263,10 @@ class KeyShortcutService : AccessibilityService() {
     override fun onInterrupt() = Unit
 
     override fun onDestroy() {
+        flashView?.let {
+            runCatching { (getSystemService(WINDOW_SERVICE) as WindowManager).removeView(it) }
+        }
+        flashView = null
         scope.cancel()
         super.onDestroy()
     }

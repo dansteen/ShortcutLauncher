@@ -26,7 +26,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -191,6 +195,15 @@ class PickShortcutActivity : ComponentActivity() {
         val state by produceState<Pair<List<AppGroup>, String?>?>(null) {
             value = withContext(Dispatchers.IO) { loadGroups() }
         }
+        var query by remember { mutableStateOf("") }
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            singleLine = true,
+            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+            placeholder = { Text("Search apps and shortcuts") }
+        )
         val loaded = state
         if (loaded == null) {
             Text("Loading…", modifier = Modifier.padding(16.dp))
@@ -201,14 +214,27 @@ class PickShortcutActivity : ComponentActivity() {
             Text(error, modifier = Modifier.padding(16.dp))
             return
         }
+        // A matching app name keeps the whole group; otherwise the group is
+        // narrowed to its matching entries. Search results render expanded.
+        val trimmed = query.trim()
+        val searching = trimmed.isNotEmpty()
+        val shown = if (!searching) groups else groups.mapNotNull { group ->
+            if (group.appLabel.contains(trimmed, ignoreCase = true)) {
+                group
+            } else {
+                group.entries.filter { it.label.contains(trimmed, ignoreCase = true) }
+                    .takeIf { it.isNotEmpty() }
+                    ?.let { group.copy(entries = it) }
+            }
+        }
         // Each app is a collapsible category, collapsed by default.
         var expanded by remember { mutableStateOf(setOf<String>()) }
         LazyColumn(modifier = Modifier.fillMaxSize()) {
-            groups.forEach { group ->
+            shown.forEach { group ->
                 item(key = "app:" + group.packageName) {
                     AppHeaderRow(
                         group = group,
-                        expanded = group.packageName in expanded,
+                        expanded = searching || group.packageName in expanded,
                         onToggle = {
                             expanded = if (group.packageName in expanded)
                                 expanded - group.packageName
@@ -217,7 +243,7 @@ class PickShortcutActivity : ComponentActivity() {
                         }
                     )
                 }
-                if (group.packageName in expanded) {
+                if (searching || group.packageName in expanded) {
                     items(
                         group.entries,
                         key = {
