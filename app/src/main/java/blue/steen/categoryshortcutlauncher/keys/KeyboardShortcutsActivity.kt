@@ -142,6 +142,7 @@ class KeyboardShortcutsActivity : ComponentActivity() {
         var selectedContext by remember { mutableStateOf<Long?>(null) }
         var addContextDialog by remember { mutableStateOf(false) }
         var showContextInfo by remember { mutableStateOf(false) }
+        var confirmDeleteContext by remember { mutableStateOf<KeyContextEntity?>(null) }
 
         Column(modifier = Modifier.fillMaxSize().statusBarsPadding().padding(16.dp)) {
             Text("Keyboard shortcuts", style = MaterialTheme.typography.titleLarge)
@@ -192,12 +193,7 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                             Icon(
                                 Icons.Filled.Close,
                                 contentDescription = "Delete context",
-                                modifier = Modifier.clickable {
-                                    scope.launch {
-                                        repo.deleteContext(context.id)
-                                        if (selectedContext == context.id) selectedContext = null
-                                    }
-                                }
+                                modifier = Modifier.clickable { confirmDeleteContext = context }
                             )
                         }
                     )
@@ -290,6 +286,43 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                 dismissButton = { TextButton(onClick = { addContextDialog = false }) { Text("Cancel") } }
             )
         }
+
+        confirmDeleteContext?.let { context ->
+            val ownBindings = bindings.count { it.contextId == context.id }
+            val activators = bindings.count { it.targetContextId == context.id }
+            fun delete(migrate: Boolean) {
+                confirmDeleteContext = null
+                scope.launch {
+                    repo.deleteContext(context.id, migrateBindingsToGlobal = migrate)
+                    if (selectedContext == context.id) selectedContext = null
+                }
+            }
+            AlertDialog(
+                onDismissRequest = { confirmDeleteContext = null },
+                title = { Text("Delete context \"${context.name}\"?") },
+                text = {
+                    Text(
+                        buildString {
+                            append("It contains $ownBindings binding(s). ")
+                            append("Choose what happens to them.")
+                            if (activators > 0) {
+                                append(
+                                    "\n\n$activators binding(s) elsewhere that activate this " +
+                                        "context will be removed either way."
+                                )
+                            }
+                        }
+                    )
+                },
+                confirmButton = {
+                    Column(horizontalAlignment = Alignment.End) {
+                        TextButton(onClick = { delete(migrate = true) }) { Text("Move bindings to Global") }
+                        TextButton(onClick = { delete(migrate = false) }) { Text("Delete bindings") }
+                        TextButton(onClick = { confirmDeleteContext = null }) { Text("Cancel") }
+                    }
+                }
+            )
+        }
     }
 
     @Composable
@@ -318,6 +351,9 @@ class KeyboardShortcutsActivity : ComponentActivity() {
         var selectedContextId by remember { mutableStateOf(existing?.targetContextId) }
         var detecting by remember { mutableStateOf(false) }
         var appQuery by remember { mutableStateOf("") }
+        // Which context the binding LIVES in (null = global) — editable, so
+        // bindings can be moved in and out of contexts.
+        var editorContextId by remember { mutableStateOf(target.contextId) }
 
         val apps by produceState(emptyList<AppRow>()) {
             value = withContext(Dispatchers.IO) {
@@ -351,7 +387,7 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                             repo.addBinding(
                                 KeyBindingEntity(
                                     id = existing?.id ?: 0,
-                                    contextId = target.contextId,
+                                    contextId = editorContextId,
                                     keyCode = key.first,
                                     metaMask = key.second,
                                     actionType = if (launchAction) KeyActionType.LAUNCH else KeyActionType.CONTEXT,
@@ -381,6 +417,30 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                     modifier = Modifier.weight(1f)
                 )
                 OutlinedButton(onClick = { detecting = true }) { Text("Detect keys") }
+            }
+
+            // Where the binding lives: global or inside a context.
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(bottom = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("In:", style = MaterialTheme.typography.titleSmall)
+                FilterChip(
+                    selected = editorContextId == null,
+                    onClick = { editorContextId = null },
+                    label = { Text("Global") }
+                )
+                contexts.forEach { context ->
+                    FilterChip(
+                        selected = editorContextId == context.id,
+                        onClick = { editorContextId = context.id },
+                        label = { Text(context.name) }
+                    )
+                }
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {

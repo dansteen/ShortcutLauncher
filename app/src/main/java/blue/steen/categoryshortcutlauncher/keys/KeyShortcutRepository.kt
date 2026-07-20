@@ -45,8 +45,17 @@ class KeyShortcutRepository private constructor(context: Context) {
 
     suspend fun addContext(name: String): Long = dao.insertContext(KeyContextEntity(name = name))
 
-    suspend fun deleteContext(id: Long) {
-        dao.deleteBindingsReferencingContext(id)
+    /**
+     * Deletes a context. Its own bindings either migrate to global or are
+     * deleted; bindings elsewhere that activate it are always removed.
+     */
+    suspend fun deleteContext(id: Long, migrateBindingsToGlobal: Boolean) {
+        if (migrateBindingsToGlobal) {
+            dao.migrateContextBindingsToGlobal(id)
+            dao.deleteBindingsTargetingContext(id)
+        } else {
+            dao.deleteBindingsReferencingContext(id)
+        }
         dao.deleteContext(id)
         if (_activeContextId.value == id) activateContext(null)
     }

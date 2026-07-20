@@ -55,6 +55,14 @@ interface KeyDao {
     @Query("DELETE FROM key_bindings WHERE contextId = :id OR targetContextId = :id")
     suspend fun deleteBindingsReferencingContext(id: Long)
 
+    /** Moves a deleted context's own bindings to global. */
+    @Query("UPDATE key_bindings SET contextId = NULL WHERE contextId = :id")
+    suspend fun migrateContextBindingsToGlobal(id: Long)
+
+    /** Removes bindings elsewhere whose action activates the given context. */
+    @Query("DELETE FROM key_bindings WHERE targetContextId = :id")
+    suspend fun deleteBindingsTargetingContext(id: Long)
+
     /** REPLACE so saving an edited binding (same id) updates it in place. */
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertBinding(binding: KeyBindingEntity): Long
