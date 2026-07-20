@@ -12,7 +12,9 @@ import kotlinx.coroutines.sync.withLock
 
 /**
  * Owns the region/item database and keeps it in sync with the set of
- * installed launchable apps. Manual placements always survive sync.
+ * installed launchable apps. Region membership is user-curated: newly
+ * installed apps land in "Other" and are moved by hand from there —
+ * there is no automatic categorization.
  */
 class LauncherRepository private constructor(context: Context) {
 
@@ -31,41 +33,11 @@ class LauncherRepository private constructor(context: Context) {
         if (started) return
         started = true
         inventory.registerCallback { scope.launch { syncInstalledApps() } }
-        scope.launch {
-            migrateCategorySchemeIfNeeded()
-            syncInstalledApps()
-        }
-    }
-
-    /**
-     * One-time re-divvy when the built-in category set changes: auto-placed app
-     * items are recategorized under the current scheme; manual placements are
-     * untouched; emptied legacy category regions are removed.
-     */
-    private suspend fun migrateCategorySchemeIfNeeded() = syncMutex.withLock {
-        val prefs = appContext.getSharedPreferences("launcher_repository", Context.MODE_PRIVATE)
-        if (prefs.getInt(PREF_CATEGORY_SCHEME, 1) >= CATEGORY_SCHEME_VERSION) return@withLock
-
-        val activities = inventory.launcherActivities()
-            .associateBy { "${it.componentName.packageName}/${it.componentName.className}" }
-        val autoPlacedApps = dao.getItems().filter { it.kind == ItemKind.APP && !it.manuallyPlaced }
-        for (item in autoPlacedApps) {
-            val activity = activities["${item.packageName}/${item.className}"] ?: continue
-            val key = Categorizer.categoryKeyFor(activity.applicationInfo, item.label)
-            val regionId = ensureRegion(
-                key, RegionKind.CATEGORY, Categorizer.labelFor(key), Categorizer.defaultSortOrderFor(key)
-            )
-            if (regionId != item.regionId) dao.reassignItemRegion(item.id, regionId)
-        }
-        dao.getRegions()
-            .filter { it.kind == RegionKind.CATEGORY && it.categoryKey in Categorizer.LEGACY_KEYS }
-            .forEach { dao.deleteEmptyCategoryRegion(it.id) }
-
-        prefs.edit().putInt(PREF_CATEGORY_SCHEME, CATEGORY_SCHEME_VERSION).apply()
+        scope.launch { syncInstalledApps() }
     }
 
     suspend fun syncInstalledApps(): Unit = syncMutex.withLock {
-        ensureRegion(Categorizer.KEY_HIDDEN, RegionKind.HIDDEN, "Hidden", Int.MAX_VALUE)
+        ensureRegion(KEY_HIDDEN, RegionKind.HIDDEN, "Hidden", Int.MAX_VALUE)
 
         val activities = inventory.launcherActivities()
         val existingApps = dao.getItems()
@@ -83,20 +55,13 @@ class LauncherRepository private constructor(context: Context) {
                 if (existing.label != label) dao.updateItemLabel(existing.id, label)
                 continue
             }
-            val categoryKey = Categorizer.categoryKeyFor(activity.applicationInfo, label)
-            val regionId = ensureRegion(
-                categoryKey,
-                RegionKind.CATEGORY,
-                Categorizer.labelFor(categoryKey),
-                Categorizer.defaultSortOrderFor(categoryKey)
-            )
             dao.insertItem(
                 ItemEntity(
                     kind = ItemKind.APP,
                     packageName = component.packageName,
                     className = component.className,
                     label = label,
-                    regionId = regionId
+                    regionId = otherRegionId()
                 )
             )
         }
@@ -127,7 +92,10 @@ class LauncherRepository private constructor(context: Context) {
     }
 
     suspend fun hiddenRegionId(): Long =
-        ensureRegion(Categorizer.KEY_HIDDEN, RegionKind.HIDDEN, "Hidden", Int.MAX_VALUE)
+        ensureRegion(KEY_HIDDEN, RegionKind.HIDDEN, "Hidden", Int.MAX_VALUE)
+
+    private suspend fun otherRegionId(): Long =
+        ensureRegion(KEY_OTHER, RegionKind.CATEGORY, "Other", 1000)
 
     suspend fun moveItem(itemId: Long, regionId: Long) = dao.moveItemToRegion(itemId, regionId)
 
@@ -135,21 +103,15 @@ class LauncherRepository private constructor(context: Context) {
 
     suspend fun addPinnedShortcut(packageName: String, shortcutId: String, label: String) {
         // Land the pin in the same region as its source app when possible.
-        val items = dao.getItems()
-        val sourceApp = items.firstOrNull { it.kind == ItemKind.APP && it.packageName == packageName }
-        val regionId = sourceApp?.regionId ?: ensureRegion(
-            Categorizer.KEY_OTHER,
-            RegionKind.CATEGORY,
-            Categorizer.labelFor(Categorizer.KEY_OTHER),
-            Categorizer.defaultSortOrderFor(Categorizer.KEY_OTHER)
-        )
+        val sourceApp = dao.getItems()
+            .firstOrNull { it.kind == ItemKind.APP && it.packageName == packageName }
         dao.insertItem(
             ItemEntity(
                 kind = ItemKind.SHORTCUT,
                 packageName = packageName,
                 shortcutId = shortcutId,
                 label = label,
-                regionId = regionId,
+                regionId = sourceApp?.regionId ?: otherRegionId(),
                 manuallyPlaced = true
             )
         )
@@ -174,21 +136,24 @@ class LauncherRepository private constructor(context: Context) {
     suspend fun deleteEmptyCustomRegion(regionId: Long) = dao.deleteEmptyCustomRegion(regionId)
 
     /**
-     * Deletes a region (never the Hidden region); its items move to Other
-     * as auto-placed so a future scheme change can re-sort them.
+     * Deletes a region (never the Hidden region); its items move to Other.
      */
     suspend fun deleteRegion(regionId: Long) {
         val region = dao.getRegions().firstOrNull { it.id == regionId } ?: return
         if (region.kind == RegionKind.HIDDEN) return
-        val otherId = ensureRegion(
-            Categorizer.KEY_OTHER,
-            RegionKind.CATEGORY,
-            Categorizer.labelFor(Categorizer.KEY_OTHER),
-            Categorizer.defaultSortOrderFor(Categorizer.KEY_OTHER)
-        )
+        val otherId = otherRegionId()
         if (regionId == otherId) return
         dao.moveAllItems(regionId, otherId)
         dao.deleteRegionById(regionId)
+    }
+
+    /** Recompute every region's frozen width from its current item count. */
+    suspend fun repackLayout() = syncMutex.withLock {
+        val counts = dao.getItems().groupBy { it.regionId }
+        dao.getRegions().filter { it.kind != RegionKind.HIDDEN }.forEach { region ->
+            val units = LayoutPacking.unitsFor(counts[region.id]?.size ?: 0)
+            if (units != region.widthUnits) dao.updateRegionWidthUnits(region.id, units)
+        }
     }
 
     /** Reorder by drag: the dragged region takes the target's position. */
@@ -230,8 +195,8 @@ class LauncherRepository private constructor(context: Context) {
     }
 
     companion object {
-        private const val PREF_CATEGORY_SCHEME = "category_scheme_version"
-        private const val CATEGORY_SCHEME_VERSION = 2
+        private const val KEY_OTHER = "OTHER"
+        private const val KEY_HIDDEN = "HIDDEN"
 
         @Volatile
         private var instance: LauncherRepository? = null

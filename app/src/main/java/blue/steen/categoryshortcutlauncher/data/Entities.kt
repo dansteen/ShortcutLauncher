@@ -1,5 +1,6 @@
 package blue.steen.categoryshortcutlauncher.data
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
@@ -26,7 +27,12 @@ data class RegionEntity(
     val kind: String,
     // Stable identity for auto-created regions: category key for CATEGORY kind,
     // "HIDDEN" for the hidden region, "custom:<uuid>" for user-created regions.
-    val categoryKey: String
+    val categoryKey: String,
+    // Frozen bin-packing width (in sixths of the row). Only changes when the
+    // user explicitly triggers "Optimize layout" — moving icons around never
+    // reshuffles the layout on its own.
+    @ColumnInfo(defaultValue = "2")
+    val widthUnits: Int = 2
 )
 
 @Entity(

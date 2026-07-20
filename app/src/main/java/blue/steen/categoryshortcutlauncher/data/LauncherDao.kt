@@ -58,6 +58,16 @@ interface LauncherDao {
     @Query("UPDATE items SET regionId = :regionId WHERE id = :id")
     suspend fun reassignItemRegion(id: Long, regionId: Long)
 
+    /** Full-reset reassignment: also clears the manual-placement flag. */
+    @Query("UPDATE items SET regionId = :regionId, manuallyPlaced = 0 WHERE id = :id")
+    suspend fun resetAndReassignItemRegion(id: Long, regionId: Long)
+
+    @Query("UPDATE regions SET widthUnits = :units WHERE id = :id")
+    suspend fun updateRegionWidthUnits(id: Long, units: Int)
+
+    @Query("DELETE FROM regions WHERE kind = 'CATEGORY' AND id NOT IN (SELECT DISTINCT regionId FROM items)")
+    suspend fun deleteEmptyCategoryRegions()
+
     @Query("UPDATE items SET regionId = :toRegion WHERE regionId = :fromRegion")
     suspend fun moveAllItems(fromRegion: Long, toRegion: Long)
 

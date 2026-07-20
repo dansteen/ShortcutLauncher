@@ -124,5 +124,12 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { repo.moveRegionBefore(draggedRegionId, targetRegionId) }
     }
 
+    fun repackLayout() {
+        viewModelScope.launch {
+            repo.repackLayout()
+            _events.emit("Layout re-packed")
+        }
+    }
+
     fun canRename(region: RegionEntity): Boolean = region.kind != RegionKind.HIDDEN
 }
