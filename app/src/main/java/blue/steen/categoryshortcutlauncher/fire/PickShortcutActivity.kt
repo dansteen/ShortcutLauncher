@@ -91,15 +91,29 @@ class PickShortcutActivity : ComponentActivity() {
             return emptyList<AppGroup>() to
                 "Shortcuts can only be listed while Keyboard Launcher is the default launcher."
         }
-        val query = LauncherApps.ShortcutQuery().setQueryFlags(
-            LauncherApps.ShortcutQuery.FLAG_MATCH_MANIFEST or
-                LauncherApps.ShortcutQuery.FLAG_MATCH_DYNAMIC or
-                LauncherApps.ShortcutQuery.FLAG_MATCH_PINNED
-        )
-        val shortcuts = try {
-            launcherApps.getShortcuts(query, Process.myUserHandle()).orEmpty()
+        // Query per package rather than globally: global queries can omit
+        // some apps' manifest (static) shortcuts, so walk every launchable
+        // package and ask for its manifest + dynamic + pinned shortcuts.
+        val user = Process.myUserHandle()
+        val packages = try {
+            launcherApps.getActivityList(null, user)
+                .mapTo(LinkedHashSet()) { it.componentName.packageName }
         } catch (e: Exception) {
-            return emptyList<AppGroup>() to "Failed to query shortcuts: ${e.message}"
+            return emptyList<AppGroup>() to "Failed to list apps: ${e.message}"
+        }
+        val shortcuts = packages.flatMap { pkg ->
+            try {
+                val query = LauncherApps.ShortcutQuery()
+                    .setPackage(pkg)
+                    .setQueryFlags(
+                        LauncherApps.ShortcutQuery.FLAG_MATCH_MANIFEST or
+                            LauncherApps.ShortcutQuery.FLAG_MATCH_DYNAMIC or
+                            LauncherApps.ShortcutQuery.FLAG_MATCH_PINNED
+                    )
+                launcherApps.getShortcuts(query, user).orEmpty()
+            } catch (e: Exception) {
+                emptyList()
+            }
         }
         val pm = packageManager
         val groups = shortcuts

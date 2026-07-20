@@ -172,7 +172,12 @@ class LauncherRepository private constructor(context: Context) {
         }
     }
 
-    /** Reorder by drag: the dragged region takes the target's position. */
+    /**
+     * Reorder by drag: the dragged region takes the target's ORIGINAL slot.
+     * The index is computed before removal so the move works in both
+     * directions — insert-before-target semantics made dragging a region
+     * one step DOWN a silent no-op.
+     */
     suspend fun moveRegionBefore(draggedRegionId: Long, targetRegionId: Long) {
         if (draggedRegionId == targetRegionId) return
         val ordered = dao.getRegions()
@@ -180,10 +185,10 @@ class LauncherRepository private constructor(context: Context) {
             .sortedWith(compareBy({ it.sortOrder }, { it.label.lowercase() }))
             .toMutableList()
         val dragged = ordered.firstOrNull { it.id == draggedRegionId } ?: return
-        if (ordered.none { it.id == targetRegionId }) return
+        val targetIndex = ordered.indexOfFirst { it.id == targetRegionId }
+        if (targetIndex == -1) return
         ordered.removeAll { it.id == draggedRegionId }
-        val insertAt = ordered.indexOfFirst { it.id == targetRegionId }
-        ordered.add(insertAt, dragged)
+        ordered.add(targetIndex.coerceAtMost(ordered.size), dragged)
         ordered.forEachIndexed { index, region ->
             val order = (index + 1) * 10
             if (region.sortOrder != order) dao.updateRegionSortOrder(region.id, order)

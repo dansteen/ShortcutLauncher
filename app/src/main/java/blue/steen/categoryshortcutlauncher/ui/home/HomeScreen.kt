@@ -25,7 +25,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
@@ -40,7 +42,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -55,6 +57,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.layout.boundsInParent
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.draganddrop.DragAndDropEvent
 import androidx.compose.ui.draganddrop.DragAndDropTarget
@@ -100,9 +103,8 @@ private const val CLIP_REGION = "launcher-region"
 
 @Composable
 fun LauncherTheme(content: @Composable () -> Unit) {
-    // Always dark: the launcher sits over the wallpaper with dark translucent
-    // cards, so light-on-dark content is the only combination that reads.
-    MaterialTheme(colorScheme = darkColorScheme(), content = content)
+    // Light translucent cards over the wallpaper.
+    MaterialTheme(colorScheme = lightColorScheme(), content = content)
 }
 
 @Composable
@@ -120,7 +122,7 @@ fun HomeScreen(viewModel: HomeViewModel, menuActions: HomeMenuActions) {
 }
 
 @Composable
-private fun cardColor(): Color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f)
+private fun cardColor(): Color = MaterialTheme.colorScheme.surface.copy(alpha = 0.55f)
 
 @Composable
 private fun cardBorder(): BorderStroke =
@@ -296,8 +298,54 @@ private fun RegionList(viewModel: HomeViewModel, firstIconFocus: FocusRequester)
     val firstRegionId = rows.firstOrNull()?.entries?.firstOrNull()?.first?.region?.id
     val itemsById = remember(regions) { regions.flatMap { it.items }.associateBy { it.id } }
 
+    // Edge auto-scroll while dragging: card targets and the root gutter
+    // target report the pointer's window Y; a loop scrolls the list while
+    // the pointer sits in the top/bottom zone.
+    val listState = rememberLazyListState()
+    var listTopPx by remember { mutableStateOf(0f) }
+    var listHeightPx by remember { mutableStateOf(0) }
+    var dragPointerY by remember { mutableStateOf<Float?>(null) }
+    LaunchedEffect(dragPointerY != null) {
+        while (dragPointerY != null) {
+            val y = (dragPointerY ?: break) - listTopPx
+            val zone = 220f
+            val delta = when {
+                y < zone -> -32f
+                listHeightPx > 0 && y > listHeightPx - zone -> 32f
+                else -> 0f
+            }
+            if (delta != 0f) listState.scrollBy(delta)
+            kotlinx.coroutines.delay(16)
+        }
+    }
+    val gutterTarget = remember {
+        object : DragAndDropTarget {
+            override fun onMoved(event: DragAndDropEvent) {
+                dragPointerY = event.toAndroidDragEvent().y
+            }
+
+            override fun onEnded(event: DragAndDropEvent) {
+                dragPointerY = null
+            }
+
+            override fun onDrop(event: DragAndDropEvent): Boolean = false
+        }
+    }
+
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        state = listState,
+        modifier = Modifier
+            .fillMaxSize()
+            .onGloballyPositioned {
+                listTopPx = it.boundsInWindow().top
+                listHeightPx = it.size.height
+            }
+            .dragAndDropTarget(
+                shouldStartDragAndDrop = { event ->
+                    event.mimeTypes().contains(ClipDescription.MIMETYPE_TEXT_PLAIN)
+                },
+                target = gutterTarget
+            ),
         contentPadding = PaddingValues(start = 4.dp, end = 4.dp, bottom = 24.dp)
     ) {
         items(
@@ -348,7 +396,9 @@ private fun RegionList(viewModel: HomeViewModel, firstIconFocus: FocusRequester)
                             onDragEnded = {
                                 draggedRegion = null
                                 previewTarget = null
+                                dragPointerY = null
                             },
+                            onDragMoved = { y -> dragPointerY = y },
                             dimmed = regionUi.region.id == draggedRegion,
                             menuItemId = menuItem?.id,
                             onCloseMenu = { menuItem = null },
@@ -371,11 +421,10 @@ private fun simulateRegionMove(
     val visible = regions.filter { it.region.kind != RegionKind.HIDDEN }.toMutableList()
     val hidden = regions.filter { it.region.kind == RegionKind.HIDDEN }
     val draggedIndex = visible.indexOfFirst { it.region.id == dragged }
-    if (draggedIndex == -1 || visible.none { it.region.id == target }) return regions
+    val targetIndex = visible.indexOfFirst { it.region.id == target }
+    if (draggedIndex == -1 || targetIndex == -1) return regions
     val draggedUi = visible.removeAt(draggedIndex)
-    val insertAt = visible.indexOfFirst { it.region.id == target }
-    if (insertAt == -1) return regions
-    visible.add(insertAt, draggedUi)
+    visible.add(targetIndex.coerceAtMost(visible.size), draggedUi)
     return visible + hidden
 }
 
@@ -401,6 +450,7 @@ private fun RegionCard(
     onRegionHover: (Long) -> Unit = {},
     onRegionHoverExit: (Long) -> Unit = {},
     onDragEnded: () -> Unit = {},
+    onDragMoved: (Float) -> Unit = {},
     dimmed: Boolean = false,
     menuItemId: Long? = null,
     onCloseMenu: () -> Unit = {},
@@ -413,6 +463,7 @@ private fun RegionCard(
     // Region drags only start from the header strip; the whole card is the
     // drag source so the shadow keeps the region's full shape.
     var headerBottomPx by remember { mutableStateOf(0f) }
+    var gridBottomPx by remember { mutableStateOf(Float.MAX_VALUE) }
     // Same recycled-composition hazard as AppCell: the gesture block must
     // read the region id through state, never capture it directly.
     val currentRegionId by rememberUpdatedState(region.id)
@@ -423,6 +474,7 @@ private fun RegionCard(
     val currentOnRegionHover by rememberUpdatedState(onRegionHover)
     val currentOnRegionHoverExit by rememberUpdatedState(onRegionHoverExit)
     val currentOnDragEnded by rememberUpdatedState(onDragEnded)
+    val currentOnDragMoved by rememberUpdatedState(onDragMoved)
 
     fun DragAndDropEvent.isRegionDrag(): Boolean =
         toAndroidDragEvent().clipDescription?.label?.toString() == CLIP_REGION
@@ -435,6 +487,10 @@ private fun RegionCard(
 
             override fun onExited(event: DragAndDropEvent) {
                 if (event.isRegionDrag()) currentOnRegionHoverExit(region.id) else dropHighlight = false
+            }
+
+            override fun onMoved(event: DragAndDropEvent) {
+                currentOnDragMoved(event.toAndroidDragEvent().y)
             }
 
             override fun onEnded(event: DragAndDropEvent) {
@@ -493,9 +549,10 @@ private fun RegionCard(
                         block = {
                             detectDragGesturesAfterLongPress(
                                 onDragStart = { offset ->
-                                    // Only header presses drag the region; icon
-                                    // long-presses are handled by the cells.
-                                    if (offset.y <= headerBottomPx) {
+                                    // Header presses and presses on the empty
+                                    // area below the icon grid drag the region;
+                                    // icon long-presses are handled by the cells.
+                                    if (offset.y <= headerBottomPx || offset.y >= gridBottomPx + 8f) {
                                         currentOnRegionDragStart(currentRegionId)
                                         startTransfer(
                                             DragAndDropTransferData(
@@ -576,10 +633,16 @@ private fun RegionCard(
                     }
                 }
             }
-            IconGrid(
-                regionUi.items, widthFraction, viewModel, onItemLongPress,
-                menuItemId, onCloseMenu, firstItemFocus
-            )
+            Box(
+                modifier = Modifier.onGloballyPositioned {
+                    gridBottomPx = it.boundsInParent().bottom
+                }
+            ) {
+                IconGrid(
+                    regionUi.items, widthFraction, viewModel, onItemLongPress,
+                    menuItemId, onCloseMenu, firstItemFocus
+                )
+            }
         }
     }
 
