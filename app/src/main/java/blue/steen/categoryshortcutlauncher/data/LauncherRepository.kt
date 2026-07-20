@@ -55,13 +55,22 @@ class LauncherRepository private constructor(context: Context) {
                 if (existing.label != label) dao.updateItemLabel(existing.id, label)
                 continue
             }
+            // Categorize newly seen apps once (Play Store lookup with local
+            // fallbacks); after that, placement is entirely user-curated.
+            val categoryKey = Categorizer.categoryKeyFor(activity.applicationInfo, label)
+            val regionId = ensureRegion(
+                categoryKey,
+                RegionKind.CATEGORY,
+                Categorizer.labelFor(categoryKey),
+                Categorizer.defaultSortOrderFor(categoryKey)
+            )
             dao.insertItem(
                 ItemEntity(
                     kind = ItemKind.APP,
                     packageName = component.packageName,
                     className = component.className,
                     label = label,
-                    regionId = otherRegionId()
+                    regionId = regionId
                 )
             )
         }
