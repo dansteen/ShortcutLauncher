@@ -115,6 +115,18 @@ class AppInventory(private val context: Context) {
         e.message ?: "Failed to launch"
     }
 
+    /** App icon for a specific launcher component. Blocking; cached. */
+    fun appIcon(packageName: String, className: String): ImageBitmap? =
+        iconFor(
+            ItemEntity(
+                kind = ItemKind.APP,
+                packageName = packageName,
+                className = className,
+                label = "",
+                regionId = 0
+            )
+        )
+
     /** Manifest + dynamic shortcuts for a package (id -> label). Blocking. */
     fun shortcutsFor(packageName: String): List<Pair<String, String>> {
         if (!launcherApps.hasShortcutHostPermission()) return emptyList()

@@ -38,7 +38,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
-import blue.steen.categoryshortcutlauncher.ui.home.LauncherTheme
+import blue.steen.categoryshortcutlauncher.ui.SettingsTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -71,7 +71,7 @@ class PickShortcutActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            LauncherTheme {
+            SettingsTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
                         Text(
@@ -89,7 +89,7 @@ class PickShortcutActivity : ComponentActivity() {
     private fun loadGroups(): Pair<List<AppGroup>, String?> {
         if (!launcherApps.hasShortcutHostPermission()) {
             return emptyList<AppGroup>() to
-                "Shortcuts can only be listed while CategoryShortcutLauncher is the default launcher."
+                "Shortcuts can only be listed while Keyboard Launcher is the default launcher."
         }
         val query = LauncherApps.ShortcutQuery().setQueryFlags(
             LauncherApps.ShortcutQuery.FLAG_MATCH_MANIFEST or

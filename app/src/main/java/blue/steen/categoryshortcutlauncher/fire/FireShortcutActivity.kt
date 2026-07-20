@@ -39,7 +39,7 @@ class FireShortcutActivity : Activity() {
         } catch (e: SecurityException) {
             Toast.makeText(
                 this,
-                "CategoryShortcutLauncher must be the default launcher to fire shortcuts",
+                "Keyboard Launcher must be the default launcher to fire shortcuts",
                 Toast.LENGTH_LONG
             ).show()
         } catch (e: Exception) {
