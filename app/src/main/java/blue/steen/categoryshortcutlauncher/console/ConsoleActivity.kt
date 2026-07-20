@@ -21,14 +21,17 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.background
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -43,6 +46,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -93,19 +97,31 @@ class ConsoleActivity : ComponentActivity() {
             }
         }
 
-        var query by remember { mutableStateOf("") }
-        val trimmed = query.trim()
-        val answers = remember(trimmed) { ConsoleEngine.evaluate(trimmed) }
-        val matches = remember(trimmed, items) {
-            if (trimmed.isEmpty()) emptyList() else {
-                val starts = items.filter { it.label.startsWith(trimmed, ignoreCase = true) }
-                val contains = items.filter {
-                    !it.label.startsWith(trimmed, ignoreCase = true) &&
-                        it.label.contains(trimmed, ignoreCase = true)
+        // TextFieldState applies edits synchronously to a shared buffer —
+        // the value/onValueChange form desyncs under first-frame jank and
+        // duplicated fast-typed characters when the console opened.
+        val fieldState = rememberTextFieldState()
+        val query = fieldState.text.toString().trim()
+
+        // Evaluate off the main thread so keystroke handling stays smooth.
+        val results by produceState(
+            initialValue = emptyList<ConsoleAnswer>() to emptyList<ItemEntity>(),
+            query, items
+        ) {
+            value = withContext(Dispatchers.Default) {
+                val answers = ConsoleEngine.evaluate(query)
+                val matches = if (query.isEmpty()) emptyList() else {
+                    val starts = items.filter { it.label.startsWith(query, ignoreCase = true) }
+                    val contains = items.filter {
+                        !it.label.startsWith(query, ignoreCase = true) &&
+                            it.label.contains(query, ignoreCase = true)
+                    }
+                    (starts + contains).take(8)
                 }
-                (starts + contains).take(8)
+                answers to matches
             }
         }
+        val (answers, matches) = results
 
         fun launch(item: ItemEntity) {
             val error = repository.inventory.launch(item)
@@ -144,12 +160,13 @@ class ConsoleActivity : ComponentActivity() {
                     ) {}
             ) {
                 Column(modifier = Modifier.padding(12.dp)) {
-                    OutlinedTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        singleLine = true,
-                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                        placeholder = { Text("App, math, \"5 km to mi\", \"time in tokyo\"…") },
+                    BasicTextField(
+                        state = fieldState,
+                        lineLimits = TextFieldLineLimits.SingleLine,
+                        textStyle = MaterialTheme.typography.titleMedium.copy(
+                            color = MaterialTheme.colorScheme.onSurface
+                        ),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                         modifier = Modifier
                             .fillMaxWidth()
                             // Handlers must precede the focus target.
@@ -167,7 +184,38 @@ class ConsoleActivity : ComponentActivity() {
                                     else -> false
                                 }
                             }
-                            .focusRequester(focusRequester)
+                            .focusRequester(focusRequester),
+                        decorator = { innerField ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(
+                                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                        RoundedCornerShape(14.dp)
+                                    )
+                                    .padding(horizontal = 14.dp, vertical = 12.dp)
+                            ) {
+                                Icon(
+                                    Icons.Filled.Search,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.outline
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Box(modifier = Modifier.fillMaxWidth()) {
+                                    if (fieldState.text.isEmpty()) {
+                                        Text(
+                                            "App, math, \"5 km to mi\", \"2pm est to ict\"…",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = MaterialTheme.colorScheme.outline,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    innerField()
+                                }
+                            }
+                        }
                     )
                     LaunchedEffect(Unit) { focusRequester.requestFocus() }
 

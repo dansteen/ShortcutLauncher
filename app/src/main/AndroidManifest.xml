@@ -126,7 +126,7 @@
             android:autoRemoveFromRecents="true"
             android:taskAffinity=""
             android:theme="@style/ConsoleTheme"
-            android:windowSoftInputMode="adjustResize|stateVisible"/>
+            android:windowSoftInputMode="adjustResize"/>
 
         <!-- Filters hardware key events system-wide so bindings work even when
              the launcher is not frontmost. -->
