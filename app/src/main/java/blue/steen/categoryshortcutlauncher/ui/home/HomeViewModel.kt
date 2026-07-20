@@ -91,6 +91,23 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { repo.moveItem(item.id, regionId) }
     }
 
+    suspend fun shortcutsFor(item: ItemEntity): List<Pair<String, String>> =
+        withContext(Dispatchers.IO) { repo.inventory.shortcutsFor(item.packageName) }
+
+    fun launchShortcutOf(item: ItemEntity, shortcutId: String) {
+        viewModelScope.launch {
+            val error = withContext(Dispatchers.IO) {
+                repo.inventory.launchDeepShortcut(item.packageName, shortcutId)
+            }
+            if (error != null) {
+                _events.emit(error)
+            } else {
+                query.value = ""
+                if (item.isNew) repo.clearNewFlag(item.id)
+            }
+        }
+    }
+
     fun hideItem(item: ItemEntity) {
         viewModelScope.launch { repo.hideItem(item.id) }
     }

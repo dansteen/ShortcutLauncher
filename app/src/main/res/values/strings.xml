@@ -32,4 +32,6 @@
         <item quantity="one">%1$s shortcut</item>
         <item quantity="other">%1$s shortcuts</item>
     </plurals>
+    <string name="keyboard_shortcuts">Keyboard Shortcuts</string>
+    <string name="key_service_description">Lets CategoryShortcutLauncher run your configured keyboard shortcuts (launch apps, switch shortcut contexts) from anywhere. Key events are only matched against your bindings and are never recorded.</string>
 </resources>

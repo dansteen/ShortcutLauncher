@@ -28,7 +28,12 @@ class LauncherHomeActivity : ComponentActivity() {
             HomeScreen(
                 viewModel = viewModel,
                 menuActions = HomeMenuActions(
-                    onChangeLauncher = { LauncherUtils.changeDefaultLauncherInitiate(this) }
+                    onChangeLauncher = { LauncherUtils.changeDefaultLauncherInitiate(this) },
+                    onKeyboardShortcuts = {
+                        startActivity(
+                            Intent(this, blue.steen.categoryshortcutlauncher.keys.KeyboardShortcutsActivity::class.java)
+                        )
+                    }
                 )
             )
         }

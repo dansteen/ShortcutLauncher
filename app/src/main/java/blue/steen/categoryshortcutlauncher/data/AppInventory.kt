@@ -115,6 +115,34 @@ class AppInventory(private val context: Context) {
         e.message ?: "Failed to launch"
     }
 
+    /** Manifest + dynamic shortcuts for a package (id -> label). Blocking. */
+    fun shortcutsFor(packageName: String): List<Pair<String, String>> {
+        if (!launcherApps.hasShortcutHostPermission()) return emptyList()
+        val query = LauncherApps.ShortcutQuery()
+            .setPackage(packageName)
+            .setQueryFlags(
+                LauncherApps.ShortcutQuery.FLAG_MATCH_MANIFEST or
+                    LauncherApps.ShortcutQuery.FLAG_MATCH_DYNAMIC
+            )
+        return try {
+            launcherApps.getShortcuts(query, user).orEmpty()
+                .map { it.id to (it.shortLabel?.toString() ?: it.longLabel?.toString() ?: it.id) }
+        } catch (e: Exception) {
+            Log.w(TAG, "shortcutsFor $packageName: $e")
+            emptyList()
+        }
+    }
+
+    /** Returns null on success, or a short human-readable failure reason. */
+    fun launchDeepShortcut(packageName: String, shortcutId: String): String? = try {
+        launcherApps.startShortcut(packageName, shortcutId, null, null, user)
+        null
+    } catch (e: SecurityException) {
+        "Not allowed — set ${context.applicationInfo.loadLabel(context.packageManager)} as the default launcher"
+    } catch (e: Exception) {
+        e.message ?: "Failed to launch shortcut"
+    }
+
     fun openAppDetails(item: ItemEntity) {
         try {
             launcherApps.startAppDetailsActivity(

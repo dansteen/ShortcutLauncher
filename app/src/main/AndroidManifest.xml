@@ -87,16 +87,41 @@
         </activity>
 
         <!-- Accepts pin requests ("Add to home screen") from other apps and
-             persists them as homescreen items beside their source app. -->
+             persists them as homescreen items beside their source app. The
+             empty taskAffinity + autoRemove keep the transient task from
+             surfacing any other home screen when it finishes. -->
         <activity
             android:name="blue.steen.categoryshortcutlauncher.fire.PinShortcutActivity"
             android:exported="true"
             android:excludeFromRecents="true"
+            android:autoRemoveFromRecents="true"
+            android:taskAffinity=""
             android:theme="@android:style/Theme.NoDisplay">
             <intent-filter>
                 <action android:name="android.content.pm.action.CONFIRM_PIN_SHORTCUT" />
             </intent-filter>
         </activity>
+
+        <!-- Manage global keyboard shortcuts and contexts. -->
+        <activity
+            android:name="blue.steen.categoryshortcutlauncher.keys.KeyboardShortcutsActivity"
+            android:exported="false"
+            android:label="@string/keyboard_shortcuts"/>
+
+        <!-- Filters hardware key events system-wide so bindings work even when
+             the launcher is not frontmost. -->
+        <service
+            android:name="blue.steen.categoryshortcutlauncher.keys.KeyShortcutService"
+            android:exported="false"
+            android:label="@string/keyboard_shortcuts"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService"/>
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/key_shortcut_service"/>
+        </service>
     </application>
 
 </manifest>

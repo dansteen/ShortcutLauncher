@@ -10,7 +10,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.draganddrop.dragAndDropSource
 import androidx.compose.foundation.draganddrop.dragAndDropTarget
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,6 +29,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -41,7 +41,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -91,7 +90,8 @@ import blue.steen.categoryshortcutlauncher.data.RegionKind
 
 /** Extra top-level actions provided by the host activity. */
 data class HomeMenuActions(
-    val onChangeLauncher: () -> Unit
+    val onChangeLauncher: () -> Unit,
+    val onKeyboardShortcuts: () -> Unit
 )
 
 private const val ROW_UNITS = 6
@@ -100,8 +100,9 @@ private const val CLIP_REGION = "launcher-region"
 
 @Composable
 fun LauncherTheme(content: @Composable () -> Unit) {
-    val colors = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()
-    MaterialTheme(colorScheme = colors, content = content)
+    // Always dark: the launcher sits over the wallpaper with dark translucent
+    // cards, so light-on-dark content is the only combination that reads.
+    MaterialTheme(colorScheme = darkColorScheme(), content = content)
 }
 
 @Composable
@@ -119,11 +120,11 @@ fun HomeScreen(viewModel: HomeViewModel, menuActions: HomeMenuActions) {
 }
 
 @Composable
-private fun cardColor(): Color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f)
+private fun cardColor(): Color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f)
 
 @Composable
 private fun cardBorder(): BorderStroke =
-    BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+    BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
 
 @Composable
 private fun TopBar(
@@ -219,6 +220,10 @@ private fun TopBar(
                     DropdownMenuItem(
                         text = { Text("Optimize layout") },
                         onClick = { menuOpen = false; viewModel.repackLayout() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Keyboard shortcuts") },
+                        onClick = { menuOpen = false; menuActions.onKeyboardShortcuts() }
                     )
                     DropdownMenuItem(
                         text = { Text("Change default launcher") },
@@ -345,16 +350,14 @@ private fun RegionList(viewModel: HomeViewModel, firstIconFocus: FocusRequester)
                                 previewTarget = null
                             },
                             dimmed = regionUi.region.id == draggedRegion,
+                            menuItemId = menuItem?.id,
+                            onCloseMenu = { menuItem = null },
                             firstItemFocus = if (regionUi.region.id == firstRegionId) firstIconFocus else null
                         )
                     }
                 }
             }
         }
-    }
-
-    menuItem?.let { item ->
-        ItemMenuDialog(item = item, viewModel = viewModel, onDismiss = { menuItem = null })
     }
 }
 
@@ -399,6 +402,8 @@ private fun RegionCard(
     onRegionHoverExit: (Long) -> Unit = {},
     onDragEnded: () -> Unit = {},
     dimmed: Boolean = false,
+    menuItemId: Long? = null,
+    onCloseMenu: () -> Unit = {},
     firstItemFocus: FocusRequester? = null
 ) {
     val region = regionUi.region
@@ -571,7 +576,10 @@ private fun RegionCard(
                     }
                 }
             }
-            IconGrid(regionUi.items, widthFraction, viewModel, onItemLongPress, firstItemFocus)
+            IconGrid(
+                regionUi.items, widthFraction, viewModel, onItemLongPress,
+                menuItemId, onCloseMenu, firstItemFocus
+            )
         }
     }
 
@@ -595,6 +603,8 @@ private fun IconGrid(
     widthFraction: Float,
     viewModel: HomeViewModel,
     onItemLongPress: (ItemEntity) -> Unit,
+    menuItemId: Long? = null,
+    onCloseMenu: () -> Unit = {},
     firstItemFocus: FocusRequester? = null
 ) {
     val iconSize = iconSizeFor(items.size)
@@ -617,6 +627,8 @@ private fun IconGrid(
                     Box(modifier = Modifier.weight(1f).padding(2.dp)) {
                         AppCell(
                             item, iconSize, viewModel, onItemLongPress,
+                            menuOpen = item.id == menuItemId,
+                            onCloseMenu = onCloseMenu,
                             focusRequester = if (item.id == firstItemId) firstItemFocus else null
                         )
                     }
@@ -637,6 +649,8 @@ private fun AppCell(
     iconSize: Dp,
     viewModel: HomeViewModel,
     onItemLongPress: (ItemEntity) -> Unit,
+    menuOpen: Boolean = false,
+    onCloseMenu: () -> Unit = {},
     focusRequester: FocusRequester? = null
 ) {
     // Cache hit renders synchronously; the producer ALWAYS reloads on key
@@ -720,57 +734,71 @@ private fun AppCell(
             textAlign = TextAlign.Center,
             modifier = Modifier.fillMaxWidth().padding(top = 2.dp)
         )
+
+        if (menuOpen) {
+            ItemCellMenu(item = item, viewModel = viewModel, onDismiss = onCloseMenu)
+        }
     }
 }
 
+/**
+ * The item popup, anchored at the icon's cell (opened by dropping the icon
+ * back where it started). Lists the app's static/dynamic shortcuts first,
+ * then the management actions.
+ */
 @Composable
-private fun ItemMenuDialog(item: ItemEntity, viewModel: HomeViewModel, onDismiss: () -> Unit) {
+private fun ItemCellMenu(item: ItemEntity, viewModel: HomeViewModel, onDismiss: () -> Unit) {
     val allRegions by viewModel.allRegions.collectAsState()
     var moveMode by remember { mutableStateOf(false) }
+    val shortcuts by produceState(emptyList<Pair<String, String>>(), item.id) {
+        value = viewModel.shortcutsFor(item)
+    }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        confirmButton = {},
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-        title = { Text(item.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-        text = {
-            Column {
-                if (!moveMode) {
-                    DialogAction("Move to…") { moveMode = true }
-                    if (allRegions.firstOrNull { it.id == item.regionId }?.kind != RegionKind.HIDDEN) {
-                        DialogAction("Hide") { viewModel.hideItem(item); onDismiss() }
+    DropdownMenu(expanded = true, onDismissRequest = onDismiss) {
+        if (!moveMode) {
+            shortcuts.forEach { (shortcutId, shortcutLabel) ->
+                DropdownMenuItem(
+                    text = { Text(shortcutLabel) },
+                    onClick = {
+                        viewModel.launchShortcutOf(item, shortcutId)
+                        onDismiss()
                     }
-                    if (item.kind == ItemKind.SHORTCUT) {
-                        DialogAction("Remove pinned shortcut") { viewModel.removeItem(item); onDismiss() }
-                    }
-                    if (item.kind == ItemKind.APP) {
-                        DialogAction("App info") { viewModel.openAppInfo(item); onDismiss() }
-                    }
-                } else {
-                    allRegions
-                        .filter { it.id != item.regionId }
-                        .forEach { region ->
-                            DialogAction(region.label) {
-                                viewModel.moveItem(item, region.id)
-                                onDismiss()
-                            }
-                        }
-                }
+                )
             }
+            if (shortcuts.isNotEmpty()) HorizontalDivider()
+            DropdownMenuItem(text = { Text("Move to…") }, onClick = { moveMode = true })
+            if (allRegions.firstOrNull { it.id == item.regionId }?.kind != RegionKind.HIDDEN) {
+                DropdownMenuItem(
+                    text = { Text("Hide") },
+                    onClick = { viewModel.hideItem(item); onDismiss() }
+                )
+            }
+            if (item.kind == ItemKind.SHORTCUT) {
+                DropdownMenuItem(
+                    text = { Text("Remove pinned shortcut") },
+                    onClick = { viewModel.removeItem(item); onDismiss() }
+                )
+            }
+            if (item.kind == ItemKind.APP) {
+                DropdownMenuItem(
+                    text = { Text("App info") },
+                    onClick = { viewModel.openAppInfo(item); onDismiss() }
+                )
+            }
+        } else {
+            allRegions
+                .filter { it.id != item.regionId }
+                .forEach { region ->
+                    DropdownMenuItem(
+                        text = { Text(region.label) },
+                        onClick = {
+                            viewModel.moveItem(item, region.id)
+                            onDismiss()
+                        }
+                    )
+                }
         }
-    )
-}
-
-@Composable
-private fun DialogAction(label: String, onClick: () -> Unit) {
-    Text(
-        text = label,
-        style = MaterialTheme.typography.bodyLarge,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(vertical = 12.dp)
-    )
+    }
 }
 
 @Composable
