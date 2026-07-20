@@ -53,4 +53,17 @@ interface LauncherDao {
 
     @Query("UPDATE items SET regionId = :regionId, manuallyPlaced = 1 WHERE id = :id")
     suspend fun moveItemToRegion(id: Long, regionId: Long)
+
+    /** Reassignment during scheme migration — does NOT mark the item as manually placed. */
+    @Query("UPDATE items SET regionId = :regionId WHERE id = :id")
+    suspend fun reassignItemRegion(id: Long, regionId: Long)
+
+    @Query("UPDATE items SET regionId = :toRegion WHERE regionId = :fromRegion")
+    suspend fun moveAllItems(fromRegion: Long, toRegion: Long)
+
+    @Query("DELETE FROM regions WHERE id = :id AND kind != 'HIDDEN'")
+    suspend fun deleteRegionById(id: Long)
+
+    @Query("DELETE FROM regions WHERE id = :id AND kind = 'CATEGORY' AND NOT EXISTS (SELECT 1 FROM items WHERE regionId = :id)")
+    suspend fun deleteEmptyCategoryRegion(id: Long)
 }

@@ -1,11 +1,14 @@
 package blue.steen.categoryshortcutlauncher.ui.home
 
+import android.content.ClipData
+import android.content.ClipDescription
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.draganddrop.dragAndDropSource
+import androidx.compose.foundation.draganddrop.dragAndDropTarget
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -43,9 +46,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.draganddrop.DragAndDropEvent
+import androidx.compose.ui.draganddrop.DragAndDropTarget
+import androidx.compose.ui.draganddrop.DragAndDropTransferData
+import androidx.compose.ui.draganddrop.mimeTypes
+import androidx.compose.ui.draganddrop.toAndroidDragEvent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -269,6 +279,7 @@ private fun RegionList(viewModel: HomeViewModel, firstIconFocus: FocusRequester)
     var menuItem by remember { mutableStateOf<ItemEntity?>(null) }
     val rows = remember(regions) { packRows(regions) }
     val firstRegionId = rows.firstOrNull()?.entries?.firstOrNull()?.first?.region?.id
+    val itemsById = remember(regions) { regions.flatMap { it.items }.associateBy { it.id } }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -292,6 +303,16 @@ private fun RegionList(viewModel: HomeViewModel, firstIconFocus: FocusRequester)
                             widthFraction = units.toFloat() / rowUnits,
                             viewModel = viewModel,
                             onItemLongPress = { menuItem = it },
+                            onItemDropped = { itemId ->
+                                itemsById[itemId]?.let { dropped ->
+                                    if (dropped.regionId == regionUi.region.id) {
+                                        // Released where it started: show its menu.
+                                        menuItem = dropped
+                                    } else {
+                                        viewModel.moveItem(dropped, regionUi.region.id)
+                                    }
+                                }
+                            },
                             firstItemFocus = if (regionUi.region.id == firstRegionId) firstIconFocus else null
                         )
                     }
@@ -319,17 +340,38 @@ private fun RegionCard(
     widthFraction: Float,
     viewModel: HomeViewModel,
     onItemLongPress: (ItemEntity) -> Unit,
+    onItemDropped: (Long) -> Unit = {},
     firstItemFocus: FocusRequester? = null
 ) {
     val region = regionUi.region
     var headerMenu by remember { mutableStateOf(false) }
     var renameDialog by remember { mutableStateOf(false) }
 
+    val currentOnDropped by rememberUpdatedState(onItemDropped)
+    val dropTarget = remember(region.id) {
+        object : DragAndDropTarget {
+            override fun onDrop(event: DragAndDropEvent): Boolean {
+                val clip = event.toAndroidDragEvent().clipData ?: return false
+                if (clip.itemCount == 0) return false
+                val itemId = clip.getItemAt(0).text?.toString()?.toLongOrNull() ?: return false
+                currentOnDropped(itemId)
+                return true
+            }
+        }
+    }
+
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = cardColor(),
         border = cardBorder(),
-        modifier = Modifier.fillMaxSize()
+        modifier = Modifier
+            .fillMaxSize()
+            .dragAndDropTarget(
+                shouldStartDragAndDrop = { event ->
+                    event.mimeTypes().contains(ClipDescription.MIMETYPE_TEXT_PLAIN)
+                },
+                target = dropTarget
+            )
     ) {
         Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp)) {
             Row(
@@ -378,6 +420,12 @@ private fun RegionCard(
                             DropdownMenuItem(
                                 text = { Text("Rename") },
                                 onClick = { headerMenu = false; renameDialog = true }
+                            )
+                        }
+                        if (region.kind != RegionKind.HIDDEN) {
+                            DropdownMenuItem(
+                                text = { Text("Delete region") },
+                                onClick = { headerMenu = false; viewModel.deleteRegion(region) }
                             )
                         }
                     }
@@ -461,9 +509,25 @@ private fun AppCell(
         modifier = Modifier
             .fillMaxWidth()
             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
-            .combinedClickable(
-                onClick = { viewModel.launch(item) },
-                onLongClick = { onItemLongPress(item) }
+            .clickable(onClick = { viewModel.launch(item) })
+            // Long-press starts a drag; dropping back into the same region
+            // opens the item menu (see RegionList's onItemDropped). The explicit
+            // drag decoration matters: the default one re-records the cell into
+            // an android.graphics.Picture on every draw, which renders blank on
+            // some devices (observed on Tab S9 FE) — a simple drawn shadow
+            // avoids that path entirely.
+            .dragAndDropSource(
+                drawDragDecoration = {
+                    drawRoundRect(
+                        color = Color(0x66666666),
+                        cornerRadius = CornerRadius(16.dp.toPx())
+                    )
+                },
+                transferData = { _ ->
+                    DragAndDropTransferData(
+                        ClipData.newPlainText("launcher-item", item.id.toString())
+                    )
+                }
             )
             .padding(vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally

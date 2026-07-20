@@ -31,7 +31,37 @@ class LauncherRepository private constructor(context: Context) {
         if (started) return
         started = true
         inventory.registerCallback { scope.launch { syncInstalledApps() } }
-        scope.launch { syncInstalledApps() }
+        scope.launch {
+            migrateCategorySchemeIfNeeded()
+            syncInstalledApps()
+        }
+    }
+
+    /**
+     * One-time re-divvy when the built-in category set changes: auto-placed app
+     * items are recategorized under the current scheme; manual placements are
+     * untouched; emptied legacy category regions are removed.
+     */
+    private suspend fun migrateCategorySchemeIfNeeded() = syncMutex.withLock {
+        val prefs = appContext.getSharedPreferences("launcher_repository", Context.MODE_PRIVATE)
+        if (prefs.getInt(PREF_CATEGORY_SCHEME, 1) >= CATEGORY_SCHEME_VERSION) return@withLock
+
+        val activities = inventory.launcherActivities()
+            .associateBy { "${it.componentName.packageName}/${it.componentName.className}" }
+        val autoPlacedApps = dao.getItems().filter { it.kind == ItemKind.APP && !it.manuallyPlaced }
+        for (item in autoPlacedApps) {
+            val activity = activities["${item.packageName}/${item.className}"] ?: continue
+            val key = Categorizer.categoryKeyFor(activity.applicationInfo, item.label)
+            val regionId = ensureRegion(
+                key, RegionKind.CATEGORY, Categorizer.labelFor(key), Categorizer.defaultSortOrderFor(key)
+            )
+            if (regionId != item.regionId) dao.reassignItemRegion(item.id, regionId)
+        }
+        dao.getRegions()
+            .filter { it.kind == RegionKind.CATEGORY && it.categoryKey in Categorizer.LEGACY_KEYS }
+            .forEach { dao.deleteEmptyCategoryRegion(it.id) }
+
+        prefs.edit().putInt(PREF_CATEGORY_SCHEME, CATEGORY_SCHEME_VERSION).apply()
     }
 
     suspend fun syncInstalledApps(): Unit = syncMutex.withLock {
@@ -143,6 +173,24 @@ class LauncherRepository private constructor(context: Context) {
 
     suspend fun deleteEmptyCustomRegion(regionId: Long) = dao.deleteEmptyCustomRegion(regionId)
 
+    /**
+     * Deletes a region (never the Hidden region); its items move to Other
+     * as auto-placed so a future scheme change can re-sort them.
+     */
+    suspend fun deleteRegion(regionId: Long) {
+        val region = dao.getRegions().firstOrNull { it.id == regionId } ?: return
+        if (region.kind == RegionKind.HIDDEN) return
+        val otherId = ensureRegion(
+            Categorizer.KEY_OTHER,
+            RegionKind.CATEGORY,
+            Categorizer.labelFor(Categorizer.KEY_OTHER),
+            Categorizer.defaultSortOrderFor(Categorizer.KEY_OTHER)
+        )
+        if (regionId == otherId) return
+        dao.moveAllItems(regionId, otherId)
+        dao.deleteRegionById(regionId)
+    }
+
     /** Move a region one step up or down among the visible (non-hidden) regions. */
     suspend fun shiftRegion(regionId: Long, up: Boolean) {
         val ordered = dao.getRegions()
@@ -164,6 +212,9 @@ class LauncherRepository private constructor(context: Context) {
     }
 
     companion object {
+        private const val PREF_CATEGORY_SCHEME = "category_scheme_version"
+        private const val CATEGORY_SCHEME_VERSION = 2
+
         @Volatile
         private var instance: LauncherRepository? = null
 

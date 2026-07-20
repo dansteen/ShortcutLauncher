@@ -109,9 +109,16 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { repo.renameRegion(region.id, label) }
     }
 
+    fun deleteRegion(region: RegionEntity) {
+        viewModelScope.launch {
+            repo.deleteRegion(region.id)
+            _events.emit("Region \"${region.label}\" deleted — its apps moved to Other")
+        }
+    }
+
     fun shiftRegion(region: RegionEntity, up: Boolean) {
         viewModelScope.launch { repo.shiftRegion(region.id, up) }
     }
 
-    fun canRename(region: RegionEntity): Boolean = region.kind == RegionKind.CUSTOM
+    fun canRename(region: RegionEntity): Boolean = region.kind != RegionKind.HIDDEN
 }

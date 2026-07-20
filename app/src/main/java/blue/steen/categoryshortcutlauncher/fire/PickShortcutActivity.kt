@@ -3,7 +3,9 @@ package blue.steen.categoryshortcutlauncher.fire
 import android.content.Intent
 import android.content.pm.LauncherApps
 import android.content.pm.ShortcutInfo
+import android.content.pm.ShortcutManager
 import android.graphics.Bitmap
+import android.graphics.drawable.Icon
 import android.os.Bundle
 import android.os.Process
 import androidx.activity.ComponentActivity
@@ -292,10 +294,30 @@ class PickShortcutActivity : ComponentActivity() {
         bitmap?.let { result.putExtra(Intent.EXTRA_SHORTCUT_ICON, it) }
         val iconResource = sourceAppIconResource(entry.packageName)
         iconResource?.let { result.putExtra(Intent.EXTRA_SHORTCUT_ICON_RESOURCE, it) }
+
+        // Modern hosts read the O+ PinItemRequest format (the same one
+        // ShortcutManager.createShortcutResultIntent produces) and take the
+        // icon from the embedded ShortcutInfo — set that icon to the source
+        // shortcut's own image too.
+        var modern = false
+        try {
+            val shortcutManager = getSystemService(ShortcutManager::class.java)
+            val builder = ShortcutInfo.Builder(this, "fire:${entry.packageName}:${entry.shortcutId}")
+                .setShortLabel(entry.label)
+                .setIntent(Intent(fireIntent))
+            bitmap?.let { builder.setIcon(Icon.createWithBitmap(it)) }
+            shortcutManager.createShortcutResultIntent(builder.build())?.extras?.let {
+                result.putExtras(it)
+                modern = true
+            }
+        } catch (e: Exception) {
+            android.util.Log.w("PickShortcut", "modern result intent failed: $e")
+        }
+
         android.util.Log.d(
             "PickShortcut",
             "returnResult ${entry.packageName}/${entry.shortcutId} " +
-                "bitmap=${bitmap != null} iconRes=${iconResource?.resourceName}"
+                "bitmap=${bitmap != null} iconRes=${iconResource?.resourceName} modern=$modern"
         )
 
         setResult(RESULT_OK, result)
