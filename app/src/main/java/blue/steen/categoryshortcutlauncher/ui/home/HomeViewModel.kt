@@ -120,5 +120,9 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { repo.shiftRegion(region.id, up) }
     }
 
+    fun moveRegionBefore(draggedRegionId: Long, targetRegionId: Long) {
+        viewModelScope.launch { repo.moveRegionBefore(draggedRegionId, targetRegionId) }
+    }
+
     fun canRename(region: RegionEntity): Boolean = region.kind != RegionKind.HIDDEN
 }

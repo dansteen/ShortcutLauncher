@@ -191,6 +191,24 @@ class LauncherRepository private constructor(context: Context) {
         dao.deleteRegionById(regionId)
     }
 
+    /** Reorder by drag: the dragged region takes the target's position. */
+    suspend fun moveRegionBefore(draggedRegionId: Long, targetRegionId: Long) {
+        if (draggedRegionId == targetRegionId) return
+        val ordered = dao.getRegions()
+            .filter { it.kind != RegionKind.HIDDEN }
+            .sortedWith(compareBy({ it.sortOrder }, { it.label.lowercase() }))
+            .toMutableList()
+        val dragged = ordered.firstOrNull { it.id == draggedRegionId } ?: return
+        if (ordered.none { it.id == targetRegionId }) return
+        ordered.removeAll { it.id == draggedRegionId }
+        val insertAt = ordered.indexOfFirst { it.id == targetRegionId }
+        ordered.add(insertAt, dragged)
+        ordered.forEachIndexed { index, region ->
+            val order = (index + 1) * 10
+            if (region.sortOrder != order) dao.updateRegionSortOrder(region.id, order)
+        }
+    }
+
     /** Move a region one step up or down among the visible (non-hidden) regions. */
     suspend fun shiftRegion(regionId: Long, up: Boolean) {
         val ordered = dao.getRegions()
