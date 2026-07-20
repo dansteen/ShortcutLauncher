@@ -18,10 +18,12 @@
         <intent>
             <action android:name="android.intent.action.CREATE_SHORTCUT"/>
         </intent>
-        <!-- Deliver "execute Tasker task" broadcasts under package visibility. -->
+        <!-- Deliver "execute Tasker task" broadcasts under package visibility,
+             and query Tasker's task-list content provider. -->
         <intent>
             <action android:name="net.dinglisch.android.tasker.ACTION_TASK"/>
         </intent>
+        <package android:name="net.dinglisch.android.taskerm"/>
     </queries>
 
     <application

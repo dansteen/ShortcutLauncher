@@ -463,6 +463,7 @@ class KeyboardShortcutsActivity : ComponentActivity() {
 
         var appDialog by remember { mutableStateOf(false) }
         var contextDialog by remember { mutableStateOf(false) }
+        var taskerDialog by remember { mutableStateOf(false) }
         var argumentDialogFor by remember { mutableStateOf<String?>(null) }
 
         // App-shortcut picking reuses the same picker exposed to external apps
@@ -479,7 +480,15 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                 val shortcutId = fireIntent?.getStringExtra(FireShortcutActivity.EXTRA_SHORTCUT_ID)
                 val name = data.getStringExtra(Intent.EXTRA_SHORTCUT_NAME) ?: shortcutId
                 if (pkg != null && shortcutId != null) {
-                    selectedShortcut = Triple(pkg, shortcutId, name ?: shortcutId)
+                    val appLabel = try {
+                        packageManager.getApplicationLabel(
+                            packageManager.getApplicationInfo(pkg, 0)
+                        ).toString()
+                    } catch (e: Exception) {
+                        null
+                    }
+                    val display = listOfNotNull(appLabel, name ?: shortcutId).joinToString(": ")
+                    selectedShortcut = Triple(pkg, shortcutId, display)
                     actionType = KeyActionType.APP_SHORTCUT
                 }
             }
@@ -631,8 +640,8 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                                             )
                                         )
                                         KeyActionType.CONTEXT -> contextDialog = true
-                                        KeyActionType.TASKER, KeyActionType.OPEN_URL ->
-                                            argumentDialogFor = def.type
+                                        KeyActionType.TASKER -> taskerDialog = true
+                                        KeyActionType.OPEN_URL -> argumentDialogFor = def.type
                                         else -> actionType = def.type
                                     }
                                 }
@@ -733,41 +742,37 @@ class KeyboardShortcutsActivity : ComponentActivity() {
             )
         }
 
-        argumentDialogFor?.let { type ->
-            var text by remember(type) {
-                mutableStateOf(if (type == KeyActionType.TASKER) taskerTask else urlText)
-            }
+        if (taskerDialog) {
+            TaskerTaskDialog(
+                initial = taskerTask,
+                onPick = { task ->
+                    taskerTask = task
+                    actionType = KeyActionType.TASKER
+                    taskerDialog = false
+                },
+                onCancel = { taskerDialog = false }
+            )
+        }
+
+        argumentDialogFor?.let { _ ->
+            var text by remember { mutableStateOf(urlText) }
             AlertDialog(
                 onDismissRequest = { argumentDialogFor = null },
-                title = {
-                    Text(if (type == KeyActionType.TASKER) "Tasker task name" else "URL")
-                },
+                title = { Text("URL") },
                 text = {
-                    Column {
-                        OutlinedTextField(
-                            value = text,
-                            onValueChange = { text = it },
-                            singleLine = true,
-                            placeholder = {
-                                Text(if (type == KeyActionType.TASKER) "Task name" else "https://example.com")
-                            }
-                        )
-                        if (type == KeyActionType.TASKER) {
-                            Text(
-                                "Requires \"Allow External Access\" in Tasker preferences (Misc).",
-                                color = MaterialTheme.colorScheme.outline,
-                                style = MaterialTheme.typography.bodySmall,
-                                modifier = Modifier.padding(top = 4.dp)
-                            )
-                        }
-                    }
+                    OutlinedTextField(
+                        value = text,
+                        onValueChange = { text = it },
+                        singleLine = true,
+                        placeholder = { Text("https://example.com") }
+                    )
                 },
                 confirmButton = {
                     TextButton(
                         enabled = text.isNotBlank(),
                         onClick = {
-                            if (type == KeyActionType.TASKER) taskerTask = text else urlText = text
-                            actionType = type
+                            urlText = text
+                            actionType = KeyActionType.OPEN_URL
                             argumentDialogFor = null
                         }
                     ) { Text("OK") }
@@ -777,6 +782,96 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                 }
             )
         }
+    }
+
+    /** Lists Tasker's tasks via its content provider; falls back to freeform. */
+    private fun queryTaskerTasks(): List<String> = try {
+        contentResolver.query(
+            android.net.Uri.parse("content://net.dinglisch.android.tasker/tasks"),
+            null, null, null, null
+        )?.use { cursor ->
+            val nameColumn = cursor.getColumnIndex("name")
+            if (nameColumn == -1) return@use emptyList()
+            buildList {
+                while (cursor.moveToNext()) {
+                    add(cursor.getString(nameColumn))
+                }
+            }
+        } ?: emptyList()
+    } catch (e: Exception) {
+        emptyList()
+    }
+
+    @Composable
+    private fun TaskerTaskDialog(
+        initial: String,
+        onPick: (String) -> Unit,
+        onCancel: () -> Unit
+    ) {
+        val tasks by produceState<List<String>?>(null) {
+            value = withContext(Dispatchers.IO) { queryTaskerTasks().sorted() }
+        }
+        var query by remember { mutableStateOf("") }
+        var freeform by remember { mutableStateOf(initial) }
+
+        AlertDialog(
+            onDismissRequest = onCancel,
+            title = { Text("Execute which Tasker task?") },
+            text = {
+                val loaded = tasks
+                when {
+                    loaded == null -> Text("Loading Tasker tasks…")
+                    loaded.isEmpty() -> Column {
+                        Text(
+                            "Couldn't list Tasker tasks — is Tasker installed with " +
+                                "\"Allow External Access\" enabled (Preferences > Misc)? " +
+                                "You can still type the task name:",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.outline
+                        )
+                        OutlinedTextField(
+                            value = freeform,
+                            onValueChange = { freeform = it },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                            placeholder = { Text("Task name") }
+                        )
+                    }
+                    else -> Column {
+                        OutlinedTextField(
+                            value = query,
+                            onValueChange = { query = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                            placeholder = { Text("Search tasks") }
+                        )
+                        val filtered = loaded.filter { it.contains(query.trim(), ignoreCase = true) }
+                        LazyColumn(modifier = Modifier.height(360.dp).padding(top = 8.dp)) {
+                            items(filtered, key = { it }) { task ->
+                                Text(
+                                    task,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onPick(task) }
+                                        .padding(vertical = 12.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                if (tasks?.isEmpty() == true) {
+                    TextButton(
+                        enabled = freeform.isNotBlank(),
+                        onClick = { onPick(freeform.trim()) }
+                    ) { Text("OK") }
+                }
+            },
+            dismissButton = { TextButton(onClick = onCancel) { Text("Cancel") } }
+        )
     }
 
     @Composable
