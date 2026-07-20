@@ -411,9 +411,13 @@ private fun RegionCard(
     // Region drags only start from the header strip; the whole card is the
     // drag source so the shadow keeps the region's full shape.
     var headerBottomPx by remember { mutableStateOf(0f) }
+    // Same recycled-composition hazard as AppCell: the gesture block must
+    // read the region id through state, never capture it directly.
+    val currentRegionId by rememberUpdatedState(region.id)
 
     val currentOnDropped by rememberUpdatedState(onItemDropped)
     val currentOnRegionDropped by rememberUpdatedState(onRegionDropped)
+    val currentOnRegionDragStart by rememberUpdatedState(onRegionDragStart)
     val currentOnRegionHover by rememberUpdatedState(onRegionHover)
     val currentOnRegionHoverExit by rememberUpdatedState(onRegionHoverExit)
     val currentOnDragEnded by rememberUpdatedState(onDragEnded)
@@ -490,10 +494,10 @@ private fun RegionCard(
                                     // Only header presses drag the region; icon
                                     // long-presses are handled by the cells.
                                     if (offset.y <= headerBottomPx) {
-                                        onRegionDragStart(region.id)
+                                        currentOnRegionDragStart(currentRegionId)
                                         startTransfer(
                                             DragAndDropTransferData(
-                                                ClipData.newPlainText(CLIP_REGION, region.id.toString())
+                                                ClipData.newPlainText(CLIP_REGION, currentRegionId.toString())
                                             )
                                         )
                                     }
@@ -639,11 +643,17 @@ private fun AppCell(
         value = viewModel.cachedIcon(item) ?: viewModel.iconFor(item)
     }
 
+    // The drag-source gesture block is NOT restarted when a recycled cell
+    // recomposes with a different item, so it must never capture `item`
+    // directly — it would keep transferring the id of whatever app first
+    // occupied this slot (dragging then acts on the wrong item entirely).
+    val currentItem by rememberUpdatedState(item)
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
-            .clickable(onClick = { viewModel.launch(item) })
+            .clickable(onClick = { viewModel.launch(currentItem) })
             // Long-press starts a drag; dropping back into the same region
             // opens the item menu (see RegionList's onItemDropped). Two
             // deliberate choices here: the gesture-scope source API (the
@@ -663,7 +673,7 @@ private fun AppCell(
                         onDragStart = {
                             startTransfer(
                                 DragAndDropTransferData(
-                                    ClipData.newPlainText(CLIP_ITEM, item.id.toString())
+                                    ClipData.newPlainText(CLIP_ITEM, currentItem.id.toString())
                                 )
                             )
                         },
