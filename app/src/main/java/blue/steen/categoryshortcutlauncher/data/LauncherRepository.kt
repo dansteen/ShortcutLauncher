@@ -43,6 +43,9 @@ class LauncherRepository private constructor(context: Context) {
         val existingApps = dao.getItems()
             .filter { it.kind == ItemKind.APP }
             .associateBy { "${it.packageName}/${it.className}" }
+        // On the very first population nothing is "newly installed"; after
+        // that, inserts are real installs and get the new-item dot.
+        val markNew = existingApps.isNotEmpty()
         val seen = mutableSetOf<String>()
 
         for (activity in activities) {
@@ -70,7 +73,8 @@ class LauncherRepository private constructor(context: Context) {
                     packageName = component.packageName,
                     className = component.className,
                     label = label,
-                    regionId = regionId
+                    regionId = regionId,
+                    isNew = markNew
                 )
             )
         }
@@ -121,10 +125,13 @@ class LauncherRepository private constructor(context: Context) {
                 shortcutId = shortcutId,
                 label = label,
                 regionId = sourceApp?.regionId ?: otherRegionId(),
-                manuallyPlaced = true
+                manuallyPlaced = true,
+                isNew = true
             )
         )
     }
+
+    suspend fun clearNewFlag(itemId: Long) = dao.clearNewFlag(itemId)
 
     suspend fun removeItem(itemId: Long) = dao.deleteItems(listOf(itemId))
 

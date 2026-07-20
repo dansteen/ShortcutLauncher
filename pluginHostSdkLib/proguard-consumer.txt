@@ -1,3 +1,0 @@
-# If the client of this library doesn't use support-v4, warnings should be suppressed.
--dontwarn com.twofortyfouram.locale.sdk.host.ui.fragment.AbstractSupportPluginEditFragment
--dontwarn com.twofortyfouram.locale.sdk.host.ui.loader.SupportPluginRegistryLoader

@@ -23,7 +23,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -87,9 +89,8 @@ import blue.steen.categoryshortcutlauncher.data.ItemKind
 import blue.steen.categoryshortcutlauncher.data.RegionEntity
 import blue.steen.categoryshortcutlauncher.data.RegionKind
 
-/** Extra top-level actions provided by the host activity (existing Java flows). */
+/** Extra top-level actions provided by the host activity. */
 data class HomeMenuActions(
-    val onSearchShortcuts: () -> Unit,
     val onChangeLauncher: () -> Unit
 )
 
@@ -218,10 +219,6 @@ private fun TopBar(
                     DropdownMenuItem(
                         text = { Text("Optimize layout") },
                         onClick = { menuOpen = false; viewModel.repackLayout() }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Search shortcuts") },
-                        onClick = { menuOpen = false; menuActions.onSearchShortcuts() }
                     )
                     DropdownMenuItem(
                         text = { Text("Change default launcher") },
@@ -531,9 +528,17 @@ private fun RegionCard(
                     else
                         MaterialTheme.colorScheme.primary,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
+                    overflow = TextOverflow.Ellipsis
                 )
+                if (regionUi.items.any { it.isNew }) {
+                    Box(
+                        modifier = Modifier
+                            .padding(start = 6.dp)
+                            .size(8.dp)
+                            .background(MaterialTheme.colorScheme.primary, CircleShape)
+                    )
+                }
+                Spacer(modifier = Modifier.weight(1f))
                 Text(
                     text = regionUi.items.size.toString(),
                     style = MaterialTheme.typography.labelMedium,
@@ -684,18 +689,28 @@ private fun AppCell(
             .padding(vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        val bitmap = icon
-        if (bitmap != null) {
-            Image(bitmap = bitmap, contentDescription = item.label, modifier = Modifier.size(iconSize))
-        } else {
-            Box(
-                modifier = Modifier
-                    .size(iconSize)
-                    .background(
-                        MaterialTheme.colorScheme.surfaceVariant,
-                        RoundedCornerShape(iconSize / 4)
-                    )
-            )
+        Box(modifier = Modifier.size(iconSize)) {
+            val bitmap = icon
+            if (bitmap != null) {
+                Image(bitmap = bitmap, contentDescription = item.label, modifier = Modifier.size(iconSize))
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(iconSize)
+                        .background(
+                            MaterialTheme.colorScheme.surfaceVariant,
+                            RoundedCornerShape(iconSize / 4)
+                        )
+                )
+            }
+            if (item.isNew) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .size(12.dp)
+                        .background(MaterialTheme.colorScheme.primary, CircleShape)
+                )
+            }
         }
         Text(
             text = item.label,

@@ -72,7 +72,12 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     fun launch(item: ItemEntity) {
         viewModelScope.launch {
             val error = withContext(Dispatchers.IO) { repo.inventory.launch(item) }
-            if (error != null) _events.emit(error) else query.value = ""
+            if (error != null) {
+                _events.emit(error)
+            } else {
+                query.value = ""
+                if (item.isNew) repo.clearNewFlag(item.id)
+            }
         }
     }
 

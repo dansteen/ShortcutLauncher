@@ -1,2 +1,2 @@
-include ':app', ':annotationLib', ':assertionLib', ':pluginApiLib', ':pluginClientSdkLib', ':pluginHostSdkLib', ':spackleLib'
+include ':app'
 rootProject.name='CategoryShortcutLauncher'

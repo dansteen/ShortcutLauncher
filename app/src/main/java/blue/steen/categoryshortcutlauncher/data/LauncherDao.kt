@@ -51,8 +51,11 @@ interface LauncherDao {
     @Query("UPDATE items SET label = :label WHERE id = :id")
     suspend fun updateItemLabel(id: Long, label: String)
 
-    @Query("UPDATE items SET regionId = :regionId, manuallyPlaced = 1 WHERE id = :id")
+    @Query("UPDATE items SET regionId = :regionId, manuallyPlaced = 1, isNew = 0 WHERE id = :id")
     suspend fun moveItemToRegion(id: Long, regionId: Long)
+
+    @Query("UPDATE items SET isNew = 0 WHERE id = :id AND isNew = 1")
+    suspend fun clearNewFlag(id: Long)
 
     /** Reassignment during scheme migration — does NOT mark the item as manually placed. */
     @Query("UPDATE items SET regionId = :regionId WHERE id = :id")

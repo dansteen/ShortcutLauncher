@@ -53,5 +53,9 @@ data class ItemEntity(
     val regionId: Long,
     val sortOrder: Int = 0,
     // Set once the user moves or hides the item; sync never reassigns such items.
-    val manuallyPlaced: Boolean = false
+    val manuallyPlaced: Boolean = false,
+    // Newly installed (or newly pinned) marker: shows a dot on the icon and its
+    // region title until the item is launched or moved.
+    @ColumnInfo(defaultValue = "0")
+    val isNew: Boolean = false
 )
