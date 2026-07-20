@@ -44,18 +44,23 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.boundsInParent
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -298,16 +303,39 @@ private fun RegionList(viewModel: HomeViewModel, firstIconFocus: FocusRequester)
     val firstRegionId = rows.firstOrNull()?.entries?.firstOrNull()?.first?.region?.id
     val itemsById = remember(regions) { regions.flatMap { it.items }.associateBy { it.id } }
 
-    // Edge auto-scroll while dragging: card targets and the root gutter
-    // target report the pointer's window Y; a loop scrolls the list while
-    // the pointer sits in the top/bottom zone.
+    // Every drag target reports the pointer's window position; a loop scrolls
+    // the list while the pointer sits in the top/bottom zone.
+    //
+    // The region-drag hover target is computed from geometry (card bounds +
+    // pointer), NOT from enter/exit events. Two reasons: (1) the preview
+    // re-pack changes LazyColumn keys, recreating card DnD nodes mid-drag,
+    // and the platform never routes events to nodes born after the drag
+    // started; (2) during edge auto-scroll the finger is stationary, so no
+    // new drag events arrive at all while cards move underneath it.
+    val regionBounds = remember { mutableStateMapOf<Long, Rect>() }
     val listState = rememberLazyListState()
     var listTopPx by remember { mutableStateOf(0f) }
     var listHeightPx by remember { mutableStateOf(0) }
-    var dragPointerY by remember { mutableStateOf<Float?>(null) }
-    LaunchedEffect(dragPointerY != null) {
-        while (dragPointerY != null) {
-            val y = (dragPointerY ?: break) - listTopPx
+    var dragPointer by remember { mutableStateOf<Offset?>(null) }
+
+    LaunchedEffect(draggedRegion) {
+        val dragged = draggedRegion ?: return@LaunchedEffect
+        snapshotFlow {
+            dragPointer?.let { p ->
+                regionBounds.entries.firstOrNull { it.value.contains(p) }?.key
+            }
+        }.collect { hit ->
+            // Sticky: hovering the dragged card itself (or a gutter gap)
+            // keeps the current preview. Clearing it here is what caused the
+            // old enter/exit oscillation — the preview shift puts the dragged
+            // card under the finger, which then "exited" the target.
+            if (hit != null && hit != dragged) previewTarget = hit
+        }
+    }
+
+    LaunchedEffect(dragPointer != null) {
+        while (dragPointer != null) {
+            val y = (dragPointer?.y ?: break) - listTopPx
             val zone = 220f
             val delta = when {
                 y < zone -> -32f
@@ -321,14 +349,35 @@ private fun RegionList(viewModel: HomeViewModel, firstIconFocus: FocusRequester)
     val gutterTarget = remember {
         object : DragAndDropTarget {
             override fun onMoved(event: DragAndDropEvent) {
-                dragPointerY = event.toAndroidDragEvent().y
+                val e = event.toAndroidDragEvent()
+                dragPointer = Offset(e.x, e.y)
             }
 
             override fun onEnded(event: DragAndDropEvent) {
-                dragPointerY = null
+                draggedRegion = null
+                previewTarget = null
+                dragPointer = null
             }
 
-            override fun onDrop(event: DragAndDropEvent): Boolean = false
+            override fun onDrop(event: DragAndDropEvent): Boolean {
+                // Fallback for region drops landing on a card whose DnD node
+                // was recreated mid-drag — the platform skips such nodes, so
+                // the drop falls through to this root target.
+                val e = event.toAndroidDragEvent()
+                val clip = e.clipData ?: return false
+                if (clip.itemCount == 0 ||
+                    clip.description.label?.toString() != CLIP_REGION
+                ) {
+                    return false
+                }
+                val draggedId =
+                    clip.getItemAt(0).text?.toString()?.toLongOrNull() ?: return false
+                val hit = regionBounds.entries
+                    .firstOrNull { it.value.contains(Offset(e.x, e.y)) }?.key
+                val target = if (hit == null || hit == draggedId) previewTarget else hit
+                if (target != null) viewModel.moveRegionBefore(draggedId, target)
+                return true
+            }
         }
     }
 
@@ -360,7 +409,13 @@ private fun RegionList(viewModel: HomeViewModel, firstIconFocus: FocusRequester)
                             .weight(units.toFloat())
                             .fillMaxHeight()
                             .padding(4.dp)
+                            .onGloballyPositioned {
+                                regionBounds[regionUi.region.id] = it.boundsInWindow()
+                            }
                     ) {
+                        DisposableEffect(regionUi.region.id) {
+                            onDispose { regionBounds.remove(regionUi.region.id) }
+                        }
                         RegionCard(
                             regionUi = regionUi,
                             widthFraction = units.toFloat() / rowUnits,
@@ -387,18 +442,12 @@ private fun RegionList(viewModel: HomeViewModel, firstIconFocus: FocusRequester)
                                 if (target != null) viewModel.moveRegionBefore(draggedRegionId, target)
                             },
                             onRegionDragStart = { draggedRegion = it },
-                            onRegionHover = { hovered ->
-                                if (hovered != draggedRegion) previewTarget = hovered
-                            },
-                            onRegionHoverExit = { exited ->
-                                if (previewTarget == exited) previewTarget = null
-                            },
                             onDragEnded = {
                                 draggedRegion = null
                                 previewTarget = null
-                                dragPointerY = null
+                                dragPointer = null
                             },
-                            onDragMoved = { y -> dragPointerY = y },
+                            onDragMoved = { p -> dragPointer = p },
                             dimmed = regionUi.region.id == draggedRegion,
                             menuItemId = menuItem?.id,
                             onCloseMenu = { menuItem = null },
@@ -447,10 +496,8 @@ private fun RegionCard(
     onItemDropped: (Long) -> Unit = {},
     onRegionDropped: (Long) -> Unit = {},
     onRegionDragStart: (Long) -> Unit = {},
-    onRegionHover: (Long) -> Unit = {},
-    onRegionHoverExit: (Long) -> Unit = {},
     onDragEnded: () -> Unit = {},
-    onDragMoved: (Float) -> Unit = {},
+    onDragMoved: (Offset) -> Unit = {},
     dimmed: Boolean = false,
     menuItemId: Long? = null,
     onCloseMenu: () -> Unit = {},
@@ -471,8 +518,6 @@ private fun RegionCard(
     val currentOnDropped by rememberUpdatedState(onItemDropped)
     val currentOnRegionDropped by rememberUpdatedState(onRegionDropped)
     val currentOnRegionDragStart by rememberUpdatedState(onRegionDragStart)
-    val currentOnRegionHover by rememberUpdatedState(onRegionHover)
-    val currentOnRegionHoverExit by rememberUpdatedState(onRegionHoverExit)
     val currentOnDragEnded by rememberUpdatedState(onDragEnded)
     val currentOnDragMoved by rememberUpdatedState(onDragMoved)
 
@@ -481,16 +526,19 @@ private fun RegionCard(
 
     val dropTarget = remember(region.id) {
         object : DragAndDropTarget {
+            // Region-drag hover is handled geometrically at the list level;
+            // enter/exit here only drives the item-drop highlight.
             override fun onEntered(event: DragAndDropEvent) {
-                if (event.isRegionDrag()) currentOnRegionHover(region.id) else dropHighlight = true
+                if (!event.isRegionDrag()) dropHighlight = true
             }
 
             override fun onExited(event: DragAndDropEvent) {
-                if (event.isRegionDrag()) currentOnRegionHoverExit(region.id) else dropHighlight = false
+                if (!event.isRegionDrag()) dropHighlight = false
             }
 
             override fun onMoved(event: DragAndDropEvent) {
-                currentOnDragMoved(event.toAndroidDragEvent().y)
+                val e = event.toAndroidDragEvent()
+                currentOnDragMoved(Offset(e.x, e.y))
             }
 
             override fun onEnded(event: DragAndDropEvent) {
