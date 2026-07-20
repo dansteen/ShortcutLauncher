@@ -20,7 +20,10 @@ object ConsoleEngine {
     fun evaluate(rawQuery: String): List<ConsoleAnswer> {
         val query = rawQuery.trim()
         if (query.isEmpty()) return emptyList()
+        // Unit conversion first: its unit lookup is exact, so "12 km to mi"
+        // can never be misread as a time query.
         convert(query)?.let { return listOf(it) }
+        timeConversion(query)?.let { return listOf(it) }
         val zones = timezones(query)
         if (zones.isNotEmpty()) return zones
         return listOfNotNull(math(query))
@@ -185,12 +188,61 @@ object ConsoleEngine {
         "mountain" to "America/Denver",
         "pst" to "America/Los_Angeles", "pdt" to "America/Los_Angeles",
         "pacific" to "America/Los_Angeles",
+        "akst" to "America/Anchorage", "akdt" to "America/Anchorage",
+        "hst" to "Pacific/Honolulu",
+        "ast" to "America/Halifax", "nst" to "America/St_Johns",
+        "brt" to "America/Sao_Paulo",
         "cet" to "Europe/Paris", "cest" to "Europe/Paris",
+        "eet" to "Europe/Athens", "eest" to "Europe/Athens",
+        "wet" to "Europe/Lisbon", "west" to "Europe/Lisbon",
         "bst" to "Europe/London", "uk" to "Europe/London",
-        "ist" to "Asia/Kolkata", "jst" to "Asia/Tokyo", "kst" to "Asia/Seoul",
+        "msk" to "Europe/Moscow",
+        "ist" to "Asia/Kolkata", "pkt" to "Asia/Karachi",
+        "ict" to "Asia/Bangkok", "wib" to "Asia/Jakarta",
+        "sgt" to "Asia/Singapore", "hkt" to "Asia/Hong_Kong",
+        "pht" to "Asia/Manila",
+        "jst" to "Asia/Tokyo", "kst" to "Asia/Seoul",
+        "awst" to "Australia/Perth", "acst" to "Australia/Adelaide",
         "aest" to "Australia/Sydney", "aedt" to "Australia/Sydney",
-        "israel" to "Asia/Jerusalem"
+        "nzst" to "Pacific/Auckland", "nzdt" to "Pacific/Auckland",
+        "israel" to "Asia/Jerusalem", "idt" to "Asia/Jerusalem"
     )
+
+    /** "2pm est to ict", "14:30 utc in tokyo", "9:15am pst -> asia/bangkok". */
+    private val timeConvertPattern = Regex(
+        "^(\\d{1,2})(?::(\\d{2}))?\\s*(am|pm)?\\s+([a-zA-Z/_ ]+?)\\s+(?:to|in|as|->|→)\\s+([a-zA-Z/_ ]+)$",
+        RegexOption.IGNORE_CASE
+    )
+
+    private fun timeConversion(query: String): ConsoleAnswer? {
+        val match = timeConvertPattern.find(query) ?: return null
+        var hour = match.groupValues[1].toIntOrNull() ?: return null
+        val minute = match.groupValues[2].ifEmpty { "0" }.toIntOrNull() ?: return null
+        when (match.groupValues[3].lowercase(Locale.US)) {
+            "pm" -> if (hour < 12) hour += 12
+            "am" -> if (hour == 12) hour = 0
+        }
+        if (hour > 23 || minute > 59) return null
+        val fromZone = resolveZones(match.groupValues[4].trim().lowercase(Locale.US))
+            .firstOrNull() ?: return null
+        val toZone = resolveZones(match.groupValues[5].trim().lowercase(Locale.US))
+            .firstOrNull() ?: return null
+        // Anchor on today's date in the source zone.
+        val source = ZonedDateTime.now(fromZone)
+            .withHour(hour).withMinute(minute).withSecond(0).withNano(0)
+        val target = source.withZoneSameInstant(toZone)
+        val format = DateTimeFormatter.ofPattern("HH:mm", Locale.US)
+        val dayShift = target.toLocalDate().toEpochDay() - source.toLocalDate().toEpochDay()
+        val dayNote = when {
+            dayShift > 0 -> " (+${dayShift}d)"
+            dayShift < 0 -> " (${dayShift}d)"
+            else -> ""
+        }
+        return ConsoleAnswer(
+            "${target.format(format)}$dayNote ${toZone.id}",
+            "${source.format(format)} ${fromZone.id} → ${toZone.id}"
+        )
+    }
 
     private val timePattern = Regex(
         "^(?:time|now)(?:\\s+in)?\\s+(.+)$", RegexOption.IGNORE_CASE
