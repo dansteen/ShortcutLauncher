@@ -4,6 +4,8 @@
 
     <!-- Used only to look up an app's Play Store category when it is first seen. -->
     <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- Volume / mute / microphone key-shortcut actions. -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
 
     <!-- Package visibility (Android 11+): required to list other apps' launcher
          activities and ACTION_CREATE_SHORTCUT activities when not currently the
@@ -15,6 +17,10 @@
         </intent>
         <intent>
             <action android:name="android.intent.action.CREATE_SHORTCUT"/>
+        </intent>
+        <!-- Deliver "execute Tasker task" broadcasts under package visibility. -->
+        <intent>
+            <action android:name="net.dinglisch.android.tasker.ACTION_TASK"/>
         </intent>
     </queries>
 

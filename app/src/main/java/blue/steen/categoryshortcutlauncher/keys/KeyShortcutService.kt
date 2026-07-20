@@ -3,22 +3,28 @@ package blue.steen.categoryshortcutlauncher.keys
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.ComponentName
+import android.content.Intent
 import android.content.pm.LauncherApps
+import android.media.AudioManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
 import android.os.Process
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Toast
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
  * Global hardware-keyboard shortcuts: an accessibility service that filters
  * key events system-wide (the launcher does not need to be frontmost).
- * Matched combos either launch an app or activate a bindings context;
- * everything else passes through untouched.
+ * Matched combos run their bound action; everything else passes through.
  */
 class KeyShortcutService : AccessibilityService() {
 
@@ -52,7 +58,11 @@ class KeyShortcutService : AccessibilityService() {
         val combo = event.keyCode to KeyShortcutRepository.normalizeMeta(event.metaState)
         val binding = bindings[combo] ?: return false
         consumedDowns.add(event.keyCode)
+        runAction(binding)
+        return true
+    }
 
+    private fun runAction(binding: KeyBindingEntity) {
         when (binding.actionType) {
             KeyActionType.LAUNCH -> launchApp(binding)
             KeyActionType.CONTEXT -> {
@@ -60,8 +70,81 @@ class KeyShortcutService : AccessibilityService() {
                 val name = binding.targetContextId?.let { contextNames[it] } ?: "none"
                 Toast.makeText(this, "Context: $name", Toast.LENGTH_SHORT).show()
             }
+            KeyActionType.APP_SHORTCUT -> {
+                val pkg = binding.targetPackage ?: return
+                val shortcutId = binding.argument ?: return
+                try {
+                    val launcherApps = getSystemService(LAUNCHER_APPS_SERVICE) as LauncherApps
+                    launcherApps.startShortcut(pkg, shortcutId, null, null, Process.myUserHandle())
+                } catch (e: Exception) {
+                    toast("Failed to fire shortcut: ${e.message}")
+                }
+            }
+            KeyActionType.TASKER -> {
+                val task = binding.argument ?: return
+                // Tasker's external-access API; "Allow External Access" must be
+                // enabled in Tasker preferences.
+                sendBroadcast(
+                    Intent("net.dinglisch.android.tasker.ACTION_TASK")
+                        .putExtra("task_name", task)
+                )
+            }
+            KeyActionType.OPEN_URL -> {
+                val raw = binding.argument ?: return
+                val url = if (raw.contains("://")) raw else "https://$raw"
+                try {
+                    startActivity(
+                        Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                } catch (e: Exception) {
+                    toast("Failed to open URL: ${e.message}")
+                }
+            }
+            KeyActionType.KEY_ENTER -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    focusedInput()?.performAction(
+                        AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id
+                    )
+                }
+            }
+            KeyActionType.HOME -> performGlobalAction(GLOBAL_ACTION_HOME)
+            KeyActionType.BACK -> performGlobalAction(GLOBAL_ACTION_BACK)
+            KeyActionType.RECENTS -> performGlobalAction(GLOBAL_ACTION_RECENTS)
+            KeyActionType.LAST_APP -> scope.launch {
+                // Standard trick: opening recents twice jumps to the previous app.
+                performGlobalAction(GLOBAL_ACTION_RECENTS)
+                delay(300)
+                performGlobalAction(GLOBAL_ACTION_RECENTS)
+            }
+            KeyActionType.VOLUME_UP -> audio().adjustStreamVolume(
+                AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI
+            )
+            KeyActionType.VOLUME_DOWN -> audio().adjustStreamVolume(
+                AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI
+            )
+            KeyActionType.TOGGLE_MUTE -> audio().adjustStreamVolume(
+                AudioManager.STREAM_MUSIC, AudioManager.ADJUST_TOGGLE_MUTE, AudioManager.FLAG_SHOW_UI
+            )
+            KeyActionType.TOGGLE_MIC -> {
+                val audio = audio()
+                audio.isMicrophoneMute = !audio.isMicrophoneMute
+                toast(if (audio.isMicrophoneMute) "Microphone muted" else "Microphone on")
+            }
+            KeyActionType.ASSISTANT -> tryStart(Intent(Intent.ACTION_ASSIST))
+            KeyActionType.VOICE_ASSISTANT -> tryStart(Intent(Intent.ACTION_VOICE_COMMAND))
+            KeyActionType.COPY -> focusedInput()?.performAction(AccessibilityNodeInfo.ACTION_COPY)
+            KeyActionType.CUT -> focusedInput()?.performAction(AccessibilityNodeInfo.ACTION_CUT)
+            KeyActionType.PASTE -> focusedInput()?.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+            KeyActionType.SELECT_ALL -> focusedInput()?.let { node ->
+                val length = node.text?.length ?: 0
+                val args = Bundle().apply {
+                    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
+                    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, length)
+                }
+                node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, args)
+            }
         }
-        return true
     }
 
     private fun launchApp(binding: KeyBindingEntity) {
@@ -73,9 +156,25 @@ class KeyShortcutService : AccessibilityService() {
                 ComponentName(pkg, cls), Process.myUserHandle(), null, null
             )
         } catch (e: Exception) {
-            Toast.makeText(this, "Failed to launch ${binding.label}: ${e.message}", Toast.LENGTH_SHORT).show()
+            toast("Failed to launch ${binding.label}: ${e.message}")
         }
     }
+
+    private fun focusedInput(): AccessibilityNodeInfo? =
+        rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+
+    private fun audio(): AudioManager = getSystemService(AUDIO_SERVICE) as AudioManager
+
+    private fun tryStart(intent: Intent) {
+        try {
+            startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (e: Exception) {
+            toast("No handler available: ${e.message}")
+        }
+    }
+
+    private fun toast(message: String) =
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
 

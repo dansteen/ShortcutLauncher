@@ -12,6 +12,8 @@ import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -39,7 +41,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -82,6 +83,31 @@ class KeyboardShortcutsActivity : ComponentActivity() {
 
     /** Editor target: which context the binding lives in, and (when editing) the binding. */
     private data class EditorTarget(val contextId: Long?, val existing: KeyBindingEntity?)
+
+    private data class ActionDef(val type: String, val title: String)
+
+    private val actionDefs = listOf(
+        ActionDef(KeyActionType.LAUNCH, "Launch app"),
+        ActionDef(KeyActionType.APP_SHORTCUT, "Launch app shortcut"),
+        ActionDef(KeyActionType.CONTEXT, "Activate context"),
+        ActionDef(KeyActionType.TASKER, "Execute Tasker task"),
+        ActionDef(KeyActionType.OPEN_URL, "Open URL"),
+        ActionDef(KeyActionType.KEY_ENTER, "Keyboard enter/send"),
+        ActionDef(KeyActionType.HOME, "Go home"),
+        ActionDef(KeyActionType.BACK, "Go back"),
+        ActionDef(KeyActionType.RECENTS, "Open recents"),
+        ActionDef(KeyActionType.LAST_APP, "Go to last app"),
+        ActionDef(KeyActionType.VOLUME_UP, "Volume up"),
+        ActionDef(KeyActionType.VOLUME_DOWN, "Volume down"),
+        ActionDef(KeyActionType.TOGGLE_MUTE, "Toggle mute"),
+        ActionDef(KeyActionType.TOGGLE_MIC, "Toggle mic mute"),
+        ActionDef(KeyActionType.ASSISTANT, "Device assistant"),
+        ActionDef(KeyActionType.VOICE_ASSISTANT, "Voice assistant"),
+        ActionDef(KeyActionType.COPY, "Copy"),
+        ActionDef(KeyActionType.CUT, "Cut"),
+        ActionDef(KeyActionType.PASTE, "Paste"),
+        ActionDef(KeyActionType.SELECT_ALL, "Select all text")
+    )
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -297,34 +323,47 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                     if (selectedContext == context.id) selectedContext = null
                 }
             }
-            AlertDialog(
-                onDismissRequest = { confirmDeleteContext = null },
-                title = { Text("Delete context \"${context.name}\"?") },
-                text = {
-                    Text(
-                        buildString {
-                            append("It contains $ownBindings binding(s). ")
-                            append("Choose what happens to them.")
-                            if (activators > 0) {
-                                append(
-                                    "\n\n$activators binding(s) elsewhere that activate this " +
-                                        "context will be removed either way."
-                                )
-                            }
-                        }
-                    )
-                },
-                confirmButton = {
-                    Column(horizontalAlignment = Alignment.End) {
-                        TextButton(onClick = { delete(migrate = true) }) { Text("Move bindings to Global") }
-                        TextButton(onClick = { delete(migrate = false) }) { Text("Delete bindings") }
+            val activatorNote =
+                "$activators binding(s) elsewhere that activate this context will be removed."
+            if (ownBindings == 0) {
+                AlertDialog(
+                    onDismissRequest = { confirmDeleteContext = null },
+                    title = { Text("Delete context \"${context.name}\"?") },
+                    text = {
+                        Text(
+                            "It has no bindings." + if (activators > 0) "\n\n$activatorNote" else ""
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(onClick = { delete(migrate = false) }) { Text("Delete") }
+                    },
+                    dismissButton = {
                         TextButton(onClick = { confirmDeleteContext = null }) { Text("Cancel") }
                     }
-                }
-            )
+                )
+            } else {
+                AlertDialog(
+                    onDismissRequest = { confirmDeleteContext = null },
+                    title = { Text("Delete context \"${context.name}\"?") },
+                    text = {
+                        Text(
+                            "It contains $ownBindings binding(s). Choose what happens to them." +
+                                if (activators > 0) "\n\n$activatorNote" else ""
+                        )
+                    },
+                    confirmButton = {
+                        Column(horizontalAlignment = Alignment.End) {
+                            TextButton(onClick = { delete(migrate = true) }) { Text("Move bindings to Global") }
+                            TextButton(onClick = { delete(migrate = false) }) { Text("Delete bindings") }
+                            TextButton(onClick = { confirmDeleteContext = null }) { Text("Cancel") }
+                        }
+                    }
+                )
+            }
         }
     }
 
+    @OptIn(ExperimentalLayoutApi::class)
     @Composable
     private fun BindingEditorScreen(
         repo: KeyShortcutRepository,
@@ -335,12 +374,8 @@ class KeyboardShortcutsActivity : ComponentActivity() {
         val contexts by repo.observeContexts().collectAsState(emptyList())
         val existing = target.existing
 
-        var combo by remember {
-            mutableStateOf(existing?.let { it.keyCode to it.metaMask })
-        }
-        var launchAction by remember {
-            mutableStateOf(existing?.actionType != KeyActionType.CONTEXT)
-        }
+        var combo by remember { mutableStateOf(existing?.let { it.keyCode to it.metaMask }) }
+        var actionType by remember { mutableStateOf(existing?.actionType ?: KeyActionType.LAUNCH) }
         var selectedApp by remember {
             mutableStateOf(
                 existing?.takeIf { it.actionType == KeyActionType.LAUNCH }?.let {
@@ -349,11 +384,31 @@ class KeyboardShortcutsActivity : ComponentActivity() {
             )
         }
         var selectedContextId by remember { mutableStateOf(existing?.targetContextId) }
+        // App shortcut selection: (package, shortcutId, display label)
+        var shortcutApp by remember {
+            mutableStateOf(
+                existing?.takeIf { it.actionType == KeyActionType.APP_SHORTCUT }?.let {
+                    AppRow(it.label.substringBefore(":"), it.targetPackage ?: "", "")
+                }
+            )
+        }
+        var selectedShortcut by remember {
+            mutableStateOf(
+                existing?.takeIf { it.actionType == KeyActionType.APP_SHORTCUT }?.let {
+                    Triple(it.targetPackage ?: "", it.argument ?: "", it.label)
+                }
+            )
+        }
+        var argumentText by remember {
+            mutableStateOf(
+                existing?.takeIf {
+                    it.actionType == KeyActionType.TASKER || it.actionType == KeyActionType.OPEN_URL
+                }?.argument ?: ""
+            )
+        }
+        var editorContextId by remember { mutableStateOf(target.contextId) }
         var detecting by remember { mutableStateOf(false) }
         var appQuery by remember { mutableStateOf("") }
-        // Which context the binding LIVES in (null = global) — editable, so
-        // bindings can be moved in and out of contexts.
-        var editorContextId by remember { mutableStateOf(target.contextId) }
 
         val apps by produceState(emptyList<AppRow>()) {
             value = withContext(Dispatchers.IO) {
@@ -364,8 +419,13 @@ class KeyboardShortcutsActivity : ComponentActivity() {
             }
         }
 
-        val canSave = combo != null &&
-            (if (launchAction) selectedApp != null else selectedContextId != null)
+        val canSave = combo != null && when (actionType) {
+            KeyActionType.LAUNCH -> selectedApp != null
+            KeyActionType.CONTEXT -> selectedContextId != null
+            KeyActionType.APP_SHORTCUT -> selectedShortcut != null
+            KeyActionType.TASKER, KeyActionType.OPEN_URL -> argumentText.isNotBlank()
+            else -> true
+        }
 
         Column(modifier = Modifier.fillMaxSize().statusBarsPadding().padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -382,7 +442,10 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                     onClick = {
                         val key = combo ?: return@Button
                         val app = selectedApp
+                        val shortcut = selectedShortcut
                         val ctx = selectedContextId
+                        val argument = argumentText.trim()
+                        val title = actionDefs.first { it.type == actionType }.title
                         scope.launch {
                             repo.addBinding(
                                 KeyBindingEntity(
@@ -390,12 +453,28 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                                     contextId = editorContextId,
                                     keyCode = key.first,
                                     metaMask = key.second,
-                                    actionType = if (launchAction) KeyActionType.LAUNCH else KeyActionType.CONTEXT,
-                                    targetPackage = if (launchAction) app?.pkg else null,
-                                    targetClass = if (launchAction) app?.cls else null,
-                                    targetContextId = if (launchAction) null else ctx,
-                                    label = if (launchAction) app?.label.orEmpty()
-                                    else contexts.firstOrNull { it.id == ctx }?.name.orEmpty()
+                                    actionType = actionType,
+                                    targetPackage = when (actionType) {
+                                        KeyActionType.LAUNCH -> app?.pkg
+                                        KeyActionType.APP_SHORTCUT -> shortcut?.first
+                                        else -> null
+                                    },
+                                    targetClass = if (actionType == KeyActionType.LAUNCH) app?.cls else null,
+                                    targetContextId = if (actionType == KeyActionType.CONTEXT) ctx else null,
+                                    argument = when (actionType) {
+                                        KeyActionType.APP_SHORTCUT -> shortcut?.second
+                                        KeyActionType.TASKER, KeyActionType.OPEN_URL -> argument
+                                        else -> null
+                                    },
+                                    label = when (actionType) {
+                                        KeyActionType.LAUNCH -> app?.label.orEmpty()
+                                        KeyActionType.CONTEXT ->
+                                            contexts.firstOrNull { it.id == ctx }?.name.orEmpty()
+                                        KeyActionType.APP_SHORTCUT -> shortcut?.third.orEmpty()
+                                        KeyActionType.TASKER -> "Tasker: $argument"
+                                        KeyActionType.OPEN_URL -> argument
+                                        else -> title
+                                    }
                                 )
                             )
                         }
@@ -405,7 +484,7 @@ class KeyboardShortcutsActivity : ComponentActivity() {
             }
 
             Row(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
@@ -443,61 +522,190 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                 }
             }
 
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                RadioButton(selected = launchAction, onClick = { launchAction = true })
-                Text("Launch app", modifier = Modifier.clickable { launchAction = true })
-                Spacer(modifier = Modifier.size(16.dp))
-                RadioButton(selected = !launchAction, onClick = { launchAction = false })
-                Text("Activate context", modifier = Modifier.clickable { launchAction = false })
+            Text(
+                "Action",
+                style = MaterialTheme.typography.titleSmall,
+                modifier = Modifier.padding(top = 4.dp)
+            )
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                actionDefs.forEach { def ->
+                    FilterChip(
+                        selected = actionType == def.type,
+                        onClick = { actionType = def.type },
+                        label = { Text(def.title) }
+                    )
+                }
             }
 
             HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
 
-            if (launchAction) {
-                OutlinedTextField(
-                    value = appQuery,
-                    onValueChange = { appQuery = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                    placeholder = { Text("Search apps") }
-                )
-                val filtered = apps.filter { it.label.contains(appQuery.trim(), ignoreCase = true) }
-                LazyColumn(modifier = Modifier.fillMaxSize().padding(top = 8.dp)) {
-                    items(filtered, key = { it.pkg + "/" + it.cls }) { app ->
-                        AppPickRow(
-                            app = app,
-                            selected = selectedApp?.let { it.pkg == app.pkg && it.cls == app.cls } == true,
-                            onClick = { selectedApp = app }
-                        )
+            when (actionType) {
+                KeyActionType.LAUNCH -> {
+                    OutlinedTextField(
+                        value = appQuery,
+                        onValueChange = { appQuery = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                        placeholder = { Text("Search apps") }
+                    )
+                    val filtered = apps.filter { it.label.contains(appQuery.trim(), ignoreCase = true) }
+                    LazyColumn(modifier = Modifier.weight(1f).padding(top = 8.dp)) {
+                        items(filtered, key = { it.pkg + "/" + it.cls }) { app ->
+                            AppPickRow(
+                                app = app,
+                                selected = selectedApp?.let { it.pkg == app.pkg && it.cls == app.cls } == true,
+                                onClick = { selectedApp = app }
+                            )
+                        }
                     }
                 }
-            } else {
-                if (contexts.isEmpty()) {
+
+                KeyActionType.APP_SHORTCUT -> {
+                    val pickedApp = shortcutApp
+                    if (pickedApp == null || pickedApp.pkg.isEmpty()) {
+                        Text(
+                            "Pick the app whose shortcut to fire:",
+                            color = MaterialTheme.colorScheme.outline,
+                            modifier = Modifier.padding(vertical = 4.dp)
+                        )
+                        OutlinedTextField(
+                            value = appQuery,
+                            onValueChange = { appQuery = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                            placeholder = { Text("Search apps") }
+                        )
+                        val filtered = apps.filter { it.label.contains(appQuery.trim(), ignoreCase = true) }
+                        LazyColumn(modifier = Modifier.weight(1f).padding(top = 8.dp)) {
+                            items(filtered, key = { it.pkg + "/" + it.cls }) { app ->
+                                AppPickRow(app = app, selected = false, onClick = {
+                                    shortcutApp = app
+                                    selectedShortcut = null
+                                })
+                            }
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "Shortcuts of ${pickedApp.label}",
+                                style = MaterialTheme.typography.titleSmall,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = { shortcutApp = null; selectedShortcut = null }) {
+                                Text("Change app")
+                            }
+                        }
+                        val shortcuts by produceState(emptyList<Pair<String, String>>(), pickedApp.pkg) {
+                            value = withContext(Dispatchers.IO) {
+                                LauncherRepository.get(this@KeyboardShortcutsActivity)
+                                    .inventory.shortcutsFor(pickedApp.pkg)
+                            }
+                        }
+                        if (shortcuts.isEmpty()) {
+                            Text(
+                                "No shortcuts found (the launcher must be the default launcher to list them).",
+                                color = MaterialTheme.colorScheme.outline,
+                                modifier = Modifier.padding(vertical = 8.dp)
+                            )
+                        }
+                        LazyColumn(modifier = Modifier.weight(1f)) {
+                            items(shortcuts, key = { it.first }) { (shortcutId, shortcutLabel) ->
+                                val isSelected = selectedShortcut?.second == shortcutId
+                                Text(
+                                    shortcutLabel,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            selectedShortcut = Triple(
+                                                pickedApp.pkg,
+                                                shortcutId,
+                                                "${pickedApp.label}: $shortcutLabel"
+                                            )
+                                        }
+                                        .then(
+                                            if (isSelected) Modifier.background(
+                                                MaterialTheme.colorScheme.primaryContainer,
+                                                RoundedCornerShape(8.dp)
+                                            ) else Modifier
+                                        )
+                                        .padding(vertical = 12.dp, horizontal = 8.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                KeyActionType.CONTEXT -> {
+                    if (contexts.isEmpty()) {
+                        Text(
+                            "Create a context first (+ Context on the previous screen).",
+                            color = MaterialTheme.colorScheme.outline,
+                            modifier = Modifier.padding(vertical = 8.dp)
+                        )
+                    }
+                    LazyColumn(modifier = Modifier.weight(1f)) {
+                        items(contexts, key = { it.id }) { ctx ->
+                            val selected = selectedContextId == ctx.id
+                            Text(
+                                ctx.name,
+                                style = MaterialTheme.typography.bodyLarge,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { selectedContextId = ctx.id }
+                                    .then(
+                                        if (selected) Modifier.background(
+                                            MaterialTheme.colorScheme.primaryContainer,
+                                            RoundedCornerShape(8.dp)
+                                        ) else Modifier
+                                    )
+                                    .padding(vertical = 12.dp, horizontal = 8.dp)
+                            )
+                        }
+                    }
+                }
+
+                KeyActionType.TASKER -> {
+                    OutlinedTextField(
+                        value = argumentText,
+                        onValueChange = { argumentText = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("Tasker task name") }
+                    )
                     Text(
-                        "Create a context first (+ Context on the previous screen).",
+                        "Requires \"Allow External Access\" in Tasker preferences (Misc).",
+                        color = MaterialTheme.colorScheme.outline,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                }
+
+                KeyActionType.OPEN_URL -> {
+                    OutlinedTextField(
+                        value = argumentText,
+                        onValueChange = { argumentText = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("URL") },
+                        placeholder = { Text("https://example.com") }
+                    )
+                }
+
+                else -> {
+                    Text(
+                        "No configuration needed.",
                         color = MaterialTheme.colorScheme.outline,
                         modifier = Modifier.padding(vertical = 8.dp)
                     )
-                }
-                LazyColumn(modifier = Modifier.fillMaxSize()) {
-                    items(contexts, key = { it.id }) { ctx ->
-                        val selected = selectedContextId == ctx.id
-                        Text(
-                            ctx.name,
-                            style = MaterialTheme.typography.bodyLarge,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { selectedContextId = ctx.id }
-                                .then(
-                                    if (selected) Modifier.background(
-                                        MaterialTheme.colorScheme.primaryContainer,
-                                        RoundedCornerShape(8.dp)
-                                    ) else Modifier
-                                )
-                                .padding(vertical = 12.dp, horizontal = 8.dp)
-                        )
-                    }
                 }
             }
         }

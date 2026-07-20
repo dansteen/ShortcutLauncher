@@ -18,11 +18,32 @@ data class KeyContextEntity(
 object KeyActionType {
     const val LAUNCH = "LAUNCH"
     const val CONTEXT = "CONTEXT"
+    const val APP_SHORTCUT = "APP_SHORTCUT"
+    const val TASKER = "TASKER"
+    const val OPEN_URL = "OPEN_URL"
+    const val KEY_ENTER = "KEY_ENTER"
+    const val HOME = "HOME"
+    const val BACK = "BACK"
+    const val RECENTS = "RECENTS"
+    const val LAST_APP = "LAST_APP"
+    const val VOLUME_UP = "VOLUME_UP"
+    const val VOLUME_DOWN = "VOLUME_DOWN"
+    const val TOGGLE_MUTE = "TOGGLE_MUTE"
+    const val TOGGLE_MIC = "TOGGLE_MIC"
+    const val ASSISTANT = "ASSISTANT"
+    const val VOICE_ASSISTANT = "VOICE_ASSISTANT"
+    const val COPY = "COPY"
+    const val CUT = "CUT"
+    const val PASTE = "PASTE"
+    const val SELECT_ALL = "SELECT_ALL"
 }
 
 /**
- * A global (contextId == null) or per-context key binding that either
- * launches an app or activates a context.
+ * A global (contextId == null) or per-context key binding. Parameter use by
+ * action type: LAUNCH -> targetPackage/targetClass; CONTEXT ->
+ * targetContextId; APP_SHORTCUT -> targetPackage + argument (shortcut id);
+ * TASKER -> argument (task name); OPEN_URL -> argument (url); the rest are
+ * parameterless.
  */
 @Entity(tableName = "key_bindings")
 data class KeyBindingEntity(
@@ -34,7 +55,8 @@ data class KeyBindingEntity(
     val targetPackage: String?,
     val targetClass: String?,
     val targetContextId: Long?,
-    val label: String
+    val label: String,
+    val argument: String? = null
 )
 
 @Dao

@@ -4,5 +4,6 @@
     android:accessibilityFeedbackType="feedbackGeneric"
     android:notificationTimeout="100"
     android:canRequestFilterKeyEvents="true"
+    android:canRetrieveWindowContent="true"
     android:accessibilityFlags="flagRequestFilterKeyEvents"
     android:description="@string/key_service_description"/>
