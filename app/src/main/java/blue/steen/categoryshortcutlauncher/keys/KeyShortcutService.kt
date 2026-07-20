@@ -71,13 +71,30 @@ class KeyShortcutService : AccessibilityService() {
                 Toast.makeText(this, "Context: $name", Toast.LENGTH_SHORT).show()
             }
             KeyActionType.APP_SHORTCUT -> {
-                val pkg = binding.targetPackage ?: return
-                val shortcutId = binding.argument ?: return
-                try {
-                    val launcherApps = getSystemService(LAUNCHER_APPS_SERVICE) as LauncherApps
-                    launcherApps.startShortcut(pkg, shortcutId, null, null, Process.myUserHandle())
-                } catch (e: Exception) {
-                    toast("Failed to fire shortcut: ${e.message}")
+                val argument = binding.argument ?: return
+                val pkg = binding.targetPackage
+                if (pkg != null) {
+                    // Deep shortcut reference.
+                    try {
+                        val launcherApps = getSystemService(LAUNCHER_APPS_SERVICE) as LauncherApps
+                        launcherApps.startShortcut(pkg, argument, null, null, Process.myUserHandle())
+                    } catch (e: Exception) {
+                        toast("Failed to fire shortcut: ${e.message}")
+                    }
+                } else {
+                    // Configurable shortcut: the argument is a full intent URI.
+                    try {
+                        val target = Intent.parseUri(argument, 0)
+                        if (target.`package` == packageName ||
+                            target.component?.packageName == packageName
+                        ) {
+                            toast("Refusing self-targeted intent")
+                        } else {
+                            startActivity(target.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        }
+                    } catch (e: Exception) {
+                        toast("Failed to fire shortcut intent: ${e.message}")
+                    }
                 }
             }
             KeyActionType.TASKER -> {

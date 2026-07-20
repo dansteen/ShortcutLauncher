@@ -478,17 +478,34 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                 val fireIntent = data.getParcelableExtra<Intent>(Intent.EXTRA_SHORTCUT_INTENT)
                 val pkg = fireIntent?.getStringExtra(FireShortcutActivity.EXTRA_PACKAGE)
                 val shortcutId = fireIntent?.getStringExtra(FireShortcutActivity.EXTRA_SHORTCUT_ID)
+                val intentUri = fireIntent?.getStringExtra(FireShortcutActivity.EXTRA_SHORTCUT_INTENT_URI)
                 val name = data.getStringExtra(Intent.EXTRA_SHORTCUT_NAME) ?: shortcutId
-                if (pkg != null && shortcutId != null) {
-                    val appLabel = try {
+                fun appLabelOf(packageName: String?): String? = packageName?.let {
+                    try {
                         packageManager.getApplicationLabel(
-                            packageManager.getApplicationInfo(pkg, 0)
+                            packageManager.getApplicationInfo(it, 0)
                         ).toString()
                     } catch (e: Exception) {
                         null
                     }
-                    val display = listOfNotNull(appLabel, name ?: shortcutId).joinToString(": ")
+                }
+                if (pkg != null && shortcutId != null) {
+                    val display = listOfNotNull(appLabelOf(pkg), name ?: shortcutId).joinToString(": ")
                     selectedShortcut = Triple(pkg, shortcutId, display)
+                    actionType = KeyActionType.APP_SHORTCUT
+                } else if (intentUri != null) {
+                    // Configurable shortcut: stored as an intent URI (empty
+                    // package marks the variant). Resolve the target app label
+                    // from the parsed intent when possible.
+                    val targetPkg = try {
+                        val parsed = Intent.parseUri(intentUri, 0)
+                        parsed.`package` ?: parsed.component?.packageName
+                    } catch (e: Exception) {
+                        null
+                    }
+                    val display = listOfNotNull(appLabelOf(targetPkg), name ?: "Shortcut")
+                        .joinToString(": ")
+                    selectedShortcut = Triple("", intentUri, display)
                     actionType = KeyActionType.APP_SHORTCUT
                 }
             }
@@ -544,7 +561,7 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                                     actionType = actionType,
                                     targetPackage = when (actionType) {
                                         KeyActionType.LAUNCH -> app?.pkg
-                                        KeyActionType.APP_SHORTCUT -> shortcut?.first
+                                        KeyActionType.APP_SHORTCUT -> shortcut?.first?.ifEmpty { null }
                                         else -> null
                                     },
                                     targetClass = if (actionType == KeyActionType.LAUNCH) app?.cls else null,
