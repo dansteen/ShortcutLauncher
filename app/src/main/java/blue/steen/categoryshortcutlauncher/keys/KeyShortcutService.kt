@@ -18,6 +18,7 @@ import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.ImageView
 import android.widget.TextView
 import android.widget.Toast
 import kotlinx.coroutines.CoroutineScope
@@ -198,11 +199,23 @@ class KeyShortcutService : AccessibilityService() {
         flashView?.let { runCatching { windowManager.removeView(it) } }
         flashView = null
         val density = resources.displayMetrics.density
-        val view = TextView(this).apply {
-            if (icon != null) {
+        val imageBitmap = icon?.let { ContextIcons.bitmapFor(this, it) }
+        var viewWidth = WindowManager.LayoutParams.WRAP_CONTENT
+        var viewHeight = WindowManager.LayoutParams.WRAP_CONTENT
+        val view: View = when {
+            imageBitmap != null -> {
+                viewWidth = (64 * density).toInt()
+                viewHeight = (64 * density).toInt()
+                ImageView(this).apply {
+                    setImageBitmap(imageBitmap)
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                }
+            }
+            icon != null && !ContextIcons.isFile(icon) -> TextView(this).apply {
                 text = icon
                 textSize = 44f
-            } else {
+            }
+            else -> TextView(this).apply {
                 text = name
                 textSize = 18f
                 setTextColor(0xFFFFFFFF.toInt())
@@ -216,8 +229,8 @@ class KeyShortcutService : AccessibilityService() {
             }
         }
         val params = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
+            viewWidth,
+            viewHeight,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,

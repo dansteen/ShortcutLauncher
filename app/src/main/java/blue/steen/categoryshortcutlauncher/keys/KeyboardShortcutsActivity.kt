@@ -69,7 +69,13 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.AppShortcut
 import androidx.compose.material.icons.filled.Assistant
@@ -172,8 +178,9 @@ class KeyboardShortcutsActivity : ComponentActivity() {
 
     /** Emoji choices for a context's activation-flash icon. */
     private val contextIconChoices = listOf(
-        "💼", "🏠", "🎮", "🌐", "👤", "⚡", "🎵", "🛠️",
-        "⭐", "❤️", "🔒", "📚", "✈️", "🧪", "💬", "🎨"
+        "💼", "🏢", "🏠", "🎮", "🌐", "👤", "⚡", "🎵",
+        "🛠️", "⚙️", "⭐", "❤️", "🔒", "💰", "📚", "🎬",
+        "✈️", "🚗", "🧪", "💬", "🎨", "🎧", "🌙", "🐢"
     )
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -283,7 +290,7 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                         label = {
                             val name =
                                 if (activeId == context.id) "${context.name} (active)" else context.name
-                            Text(listOfNotNull(context.icon, name).joinToString(" "))
+                            ContextLabel(context.icon, name)
                         },
                         trailingIcon = {
                             Icon(
@@ -647,7 +654,7 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                     FilterChip(
                         selected = editorContextId == context.id,
                         onClick = { editorContextId = context.id },
-                        label = { Text(listOfNotNull(context.icon, context.name).joinToString(" ")) }
+                        label = { ContextLabel(context.icon, context.name) }
                     )
                 }
             }
@@ -760,9 +767,7 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                     } else {
                         LazyColumn(modifier = Modifier.height(300.dp)) {
                             items(contexts, key = { it.id }) { ctx ->
-                                Text(
-                                    listOfNotNull(ctx.icon, ctx.name).joinToString(" "),
-                                    style = MaterialTheme.typography.bodyLarge,
+                                Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clickable {
@@ -771,7 +776,13 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                                             contextDialog = false
                                         }
                                         .padding(vertical = 12.dp)
-                                )
+                                ) {
+                                    ContextLabel(
+                                        ctx.icon,
+                                        ctx.name,
+                                        style = MaterialTheme.typography.bodyLarge
+                                    )
+                                }
                             }
                         }
                     }
@@ -915,6 +926,36 @@ class KeyboardShortcutsActivity : ComponentActivity() {
         )
     }
 
+    /** A context's icon (emoji or custom image) followed by its name. */
+    @Composable
+    private fun ContextLabel(
+        icon: String?,
+        text: String,
+        style: TextStyle = LocalTextStyle.current
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (ContextIcons.isFile(icon)) {
+                val bmp by produceState<ImageBitmap?>(null, icon) {
+                    value = withContext(Dispatchers.IO) {
+                        ContextIcons.bitmapFor(this@KeyboardShortcutsActivity, icon!!)
+                            ?.asImageBitmap()
+                    }
+                }
+                bmp?.let {
+                    Image(
+                        bitmap = it,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp).clip(RoundedCornerShape(4.dp))
+                    )
+                }
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(text, style = style)
+            } else {
+                Text(listOfNotNull(icon, text).joinToString(" "), style = style)
+            }
+        }
+    }
+
     /** Create/edit a context: name plus an optional emoji icon for the activation flash. */
     @OptIn(ExperimentalLayoutApi::class)
     @Composable
@@ -928,8 +969,34 @@ class KeyboardShortcutsActivity : ComponentActivity() {
     ) {
         var name by remember { mutableStateOf(initialName) }
         var icon by remember { mutableStateOf(initialIcon) }
+        val scope = rememberCoroutineScope()
+
+        // An image imported during this dialog only becomes owned once saved;
+        // discard it when it's replaced or the dialog is abandoned. The
+        // previously saved icon (initialIcon) is never touched here — the
+        // repository cleans it up if the save replaces it.
+        fun discardTransient(candidate: String?) {
+            if (ContextIcons.isFile(candidate) && candidate != initialIcon) {
+                ContextIcons.delete(this@KeyboardShortcutsActivity, candidate)
+            }
+        }
+
+        val imagePicker = rememberLauncherForActivityResult(
+            ActivityResultContracts.PickVisualMedia()
+        ) { uri ->
+            if (uri != null) scope.launch {
+                val imported = withContext(Dispatchers.IO) {
+                    ContextIcons.import(this@KeyboardShortcutsActivity, uri)
+                }
+                if (imported != null) {
+                    discardTransient(icon)
+                    icon = imported
+                }
+            }
+        }
+
         AlertDialog(
-            onDismissRequest = onCancel,
+            onDismissRequest = { discardTransient(icon); onCancel() },
             title = { Text(title) },
             text = {
                 Column {
@@ -957,9 +1024,53 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                                         RoundedCornerShape(8.dp)
                                     )
                                     // Tapping the selected icon again clears it.
-                                    .clickable { icon = if (icon == choice) null else choice }
+                                    .clickable {
+                                        discardTransient(icon)
+                                        icon = if (icon == choice) null else choice
+                                    }
                                     .padding(6.dp)
                             )
+                        }
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(top = 8.dp)
+                    ) {
+                        if (ContextIcons.isFile(icon)) {
+                            val bmp by produceState<ImageBitmap?>(null, icon) {
+                                value = withContext(Dispatchers.IO) {
+                                    ContextIcons.bitmapFor(this@KeyboardShortcutsActivity, icon!!)
+                                        ?.asImageBitmap()
+                                }
+                            }
+                            bmp?.let {
+                                Image(
+                                    bitmap = it,
+                                    contentDescription = null,
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                        }
+                        TextButton(onClick = {
+                            imagePicker.launch(
+                                PickVisualMediaRequest(
+                                    ActivityResultContracts.PickVisualMedia.ImageOnly
+                                )
+                            )
+                        }) {
+                            Text(
+                                if (ContextIcons.isFile(icon)) "Change image…"
+                                else "Choose image…"
+                            )
+                        }
+                        if (ContextIcons.isFile(icon)) {
+                            TextButton(onClick = {
+                                discardTransient(icon)
+                                icon = null
+                            }) { Text("Remove") }
                         }
                     }
                 }
@@ -970,7 +1081,9 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                     onClick = { onSave(name.trim(), icon) }
                 ) { Text(confirmLabel) }
             },
-            dismissButton = { TextButton(onClick = onCancel) { Text("Cancel") } }
+            dismissButton = {
+                TextButton(onClick = { discardTransient(icon); onCancel() }) { Text("Cancel") }
+            }
         )
     }
 

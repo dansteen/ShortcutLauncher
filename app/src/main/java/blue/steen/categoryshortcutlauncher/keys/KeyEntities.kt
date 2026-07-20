@@ -78,6 +78,9 @@ interface KeyDao {
     @Query("UPDATE key_contexts SET name = :name, icon = :icon WHERE id = :id")
     suspend fun updateContext(id: Long, name: String, icon: String?)
 
+    @Query("SELECT icon FROM key_contexts WHERE id = :id")
+    suspend fun getContextIcon(id: Long): String?
+
     @Query("DELETE FROM key_contexts WHERE id = :id")
     suspend fun deleteContext(id: Long)
 
