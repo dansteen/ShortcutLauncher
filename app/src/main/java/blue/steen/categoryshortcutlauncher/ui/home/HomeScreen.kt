@@ -46,8 +46,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
@@ -91,10 +91,11 @@ fun LauncherTheme(content: @Composable () -> Unit) {
 fun HomeScreen(viewModel: HomeViewModel, menuActions: HomeMenuActions) {
     LauncherTheme {
         // Transparent root: the system wallpaper shows through between cards.
+        val firstIconFocus = remember { FocusRequester() }
         Box(modifier = Modifier.fillMaxSize()) {
             Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
-                TopBar(viewModel, menuActions)
-                RegionList(viewModel)
+                TopBar(viewModel, menuActions, firstIconFocus)
+                RegionList(viewModel, firstIconFocus)
             }
         }
     }
@@ -108,12 +109,15 @@ private fun cardBorder(): BorderStroke =
     BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
 
 @Composable
-private fun TopBar(viewModel: HomeViewModel, menuActions: HomeMenuActions) {
+private fun TopBar(
+    viewModel: HomeViewModel,
+    menuActions: HomeMenuActions,
+    firstIconFocus: FocusRequester
+) {
     val query by viewModel.query.collectAsState()
     var menuOpen by remember { mutableStateOf(false) }
     var newRegionDialog by remember { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
-    val focusManager = LocalFocusManager.current
     val focusTick by viewModel.searchFocusRequests.collectAsState()
 
     LaunchedEffect(focusTick) {
@@ -121,10 +125,14 @@ private fun TopBar(viewModel: HomeViewModel, menuActions: HomeMenuActions) {
     }
 
     // Mirror the query into a TextFieldValue so externally-set text (type-ahead,
-    // Clear, launch-reset) always leaves the cursor at the end.
+    // Clear, launch-reset) always leaves the cursor at the end. Synced in an
+    // effect, not mid-composition, so the field's text and layout never diverge
+    // within a frame (diverging triggered a text-focus crash).
     var fieldValue by remember { mutableStateOf(TextFieldValue(query)) }
-    if (fieldValue.text != query) {
-        fieldValue = TextFieldValue(query, selection = TextRange(query.length))
+    LaunchedEffect(query) {
+        if (fieldValue.text != query) {
+            fieldValue = TextFieldValue(query, selection = TextRange(query.length))
+        }
     }
 
     Surface(
@@ -148,10 +156,14 @@ private fun TopBar(viewModel: HomeViewModel, menuActions: HomeMenuActions) {
                     .focusRequester(focusRequester)
                     .onFocusChanged { viewModel.searchFocused = it.isFocused }
                     .onPreviewKeyEvent { event ->
-                        // Tab moves focus into the visible icons instead of
-                        // inserting a tab character.
+                        // Tab jumps focus straight to the first visible icon
+                        // instead of inserting a tab character.
                         if (event.type == KeyEventType.KeyDown && event.key == Key.Tab) {
-                            focusManager.moveFocus(FocusDirection.Next)
+                            try {
+                                firstIconFocus.requestFocus()
+                            } catch (e: IllegalStateException) {
+                                // No icons visible (empty filter result) — swallow.
+                            }
                             true
                         } else {
                             false
@@ -168,12 +180,18 @@ private fun TopBar(viewModel: HomeViewModel, menuActions: HomeMenuActions) {
                 ),
                 trailingIcon = if (query.isNotEmpty()) {
                     {
-                        TextButton(onClick = { viewModel.setQuery("") }) { Text("Clear") }
+                        TextButton(
+                            onClick = { viewModel.setQuery("") },
+                            modifier = Modifier.focusProperties { canFocus = false }
+                        ) { Text("Clear") }
                     }
                 } else null
             )
             Box {
-                IconButton(onClick = { menuOpen = true }) {
+                IconButton(
+                    onClick = { menuOpen = true },
+                    modifier = Modifier.focusProperties { canFocus = false }
+                ) {
                     Icon(Icons.Filled.MoreVert, contentDescription = "Menu")
                 }
                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
@@ -246,10 +264,11 @@ private fun packRows(regions: List<HomeViewModel.RegionUi>): List<PackedRow> {
 }
 
 @Composable
-private fun RegionList(viewModel: HomeViewModel) {
+private fun RegionList(viewModel: HomeViewModel, firstIconFocus: FocusRequester) {
     val regions by viewModel.regions.collectAsState()
     var menuItem by remember { mutableStateOf<ItemEntity?>(null) }
     val rows = remember(regions) { packRows(regions) }
+    val firstRegionId = rows.firstOrNull()?.entries?.firstOrNull()?.first?.region?.id
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -272,7 +291,8 @@ private fun RegionList(viewModel: HomeViewModel) {
                             regionUi = regionUi,
                             widthFraction = units.toFloat() / rowUnits,
                             viewModel = viewModel,
-                            onItemLongPress = { menuItem = it }
+                            onItemLongPress = { menuItem = it },
+                            firstItemFocus = if (regionUi.region.id == firstRegionId) firstIconFocus else null
                         )
                     }
                 }
@@ -298,7 +318,8 @@ private fun RegionCard(
     regionUi: HomeViewModel.RegionUi,
     widthFraction: Float,
     viewModel: HomeViewModel,
-    onItemLongPress: (ItemEntity) -> Unit
+    onItemLongPress: (ItemEntity) -> Unit,
+    firstItemFocus: FocusRequester? = null
 ) {
     val region = regionUi.region
     var headerMenu by remember { mutableStateOf(false) }
@@ -332,7 +353,10 @@ private fun RegionCard(
                     color = MaterialTheme.colorScheme.outline
                 )
                 Box {
-                    IconButton(onClick = { headerMenu = true }) {
+                    IconButton(
+                        onClick = { headerMenu = true },
+                        modifier = Modifier.focusProperties { canFocus = false }
+                    ) {
                         Icon(
                             Icons.Filled.MoreVert,
                             contentDescription = "Region menu",
@@ -359,7 +383,7 @@ private fun RegionCard(
                     }
                 }
             }
-            IconGrid(regionUi.items, widthFraction, viewModel, onItemLongPress)
+            IconGrid(regionUi.items, widthFraction, viewModel, onItemLongPress, firstItemFocus)
         }
     }
 
@@ -382,7 +406,8 @@ private fun IconGrid(
     items: List<ItemEntity>,
     widthFraction: Float,
     viewModel: HomeViewModel,
-    onItemLongPress: (ItemEntity) -> Unit
+    onItemLongPress: (ItemEntity) -> Unit,
+    firstItemFocus: FocusRequester? = null
 ) {
     val iconSize = iconSizeFor(items.size)
     val cellWidth = (iconSize + 20.dp).coerceAtLeast(64.dp)
@@ -393,6 +418,7 @@ private fun IconGrid(
     val cardWidth = (screenWidth - 16.dp) * widthFraction - 20.dp
     val columns = (cardWidth / cellWidth).toInt().coerceAtLeast(1)
 
+    val firstItemId = items.firstOrNull()?.id
     Column(modifier = Modifier.fillMaxWidth()) {
         items.chunked(columns).forEach { rowItems ->
             Row(
@@ -401,7 +427,10 @@ private fun IconGrid(
             ) {
                 rowItems.forEach { item ->
                     Box(modifier = Modifier.weight(1f).padding(2.dp)) {
-                        AppCell(item, iconSize, viewModel, onItemLongPress)
+                        AppCell(
+                            item, iconSize, viewModel, onItemLongPress,
+                            focusRequester = if (item.id == firstItemId) firstItemFocus else null
+                        )
                     }
                 }
                 repeat(columns - rowItems.size) {
@@ -418,7 +447,8 @@ private fun AppCell(
     item: ItemEntity,
     iconSize: Dp,
     viewModel: HomeViewModel,
-    onItemLongPress: (ItemEntity) -> Unit
+    onItemLongPress: (ItemEntity) -> Unit,
+    focusRequester: FocusRequester? = null
 ) {
     // Serve cached icons synchronously so scrolled-back rows don't flash
     // placeholders; only cold icons take the background hop.
@@ -430,6 +460,7 @@ private fun AppCell(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
             .combinedClickable(
                 onClick = { viewModel.launch(item) },
                 onLongClick = { onItemLongPress(item) }

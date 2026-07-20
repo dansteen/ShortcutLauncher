@@ -56,11 +56,23 @@ class LauncherHomeActivity : ComponentActivity() {
         }
     }
 
+    // Key codes whose ACTION_DOWN we consumed for type-ahead; their ACTION_UP
+    // must be swallowed too so no half-delivered event leaks to the system.
+    private val typeAheadConsumedKeys = mutableSetOf<Int>()
+
     /**
      * Hardware-keyboard type-ahead: typing a letter or digit anywhere on the
      * homescreen focuses the search field and starts filtering with it.
      */
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        android.util.Log.d(
+            "LauncherHomeKeys",
+            "action=${event.action} keyCode=${event.keyCode} unicode=${event.unicodeChar} " +
+                "meta=${event.metaState} searchFocused=${viewModel.searchFocused}"
+        )
+        if (event.action == KeyEvent.ACTION_UP && typeAheadConsumedKeys.remove(event.keyCode)) {
+            return true
+        }
         if (event.action == KeyEvent.ACTION_DOWN &&
             !viewModel.searchFocused &&
             !event.isCtrlPressed && !event.isAltPressed && !event.isMetaPressed
@@ -68,6 +80,7 @@ class LauncherHomeActivity : ComponentActivity() {
             val code = event.unicodeChar
             if (code != 0 && Character.isLetterOrDigit(code)) {
                 viewModel.typeAhead(code.toChar())
+                typeAheadConsumedKeys.add(event.keyCode)
                 return true
             }
         }

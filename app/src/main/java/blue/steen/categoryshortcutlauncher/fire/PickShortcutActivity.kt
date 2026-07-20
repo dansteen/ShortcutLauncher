@@ -281,11 +281,38 @@ class PickShortcutActivity : ComponentActivity() {
         val result = Intent()
             .putExtra(Intent.EXTRA_SHORTCUT_INTENT, fireIntent)
             .putExtra(Intent.EXTRA_SHORTCUT_NAME, entry.label)
+
         // Hand the host the source shortcut's icon (or its app's icon) so the
-        // bound shortcut doesn't wear our launcher's icon.
-        entryIconBitmap(entry, 192)?.let { result.putExtra(Intent.EXTRA_SHORTCUT_ICON, it) }
+        // bound shortcut doesn't wear our launcher's icon. Provide it both as
+        // a bitmap and as an icon resource reference into the source app —
+        // hosts differ in which extra they honor, and some fall back to the
+        // shortcut intent's target activity icon (ours) if their preferred
+        // extra is absent.
+        val bitmap = entryIconBitmap(entry, 192)
+        bitmap?.let { result.putExtra(Intent.EXTRA_SHORTCUT_ICON, it) }
+        val iconResource = sourceAppIconResource(entry.packageName)
+        iconResource?.let { result.putExtra(Intent.EXTRA_SHORTCUT_ICON_RESOURCE, it) }
+        android.util.Log.d(
+            "PickShortcut",
+            "returnResult ${entry.packageName}/${entry.shortcutId} " +
+                "bitmap=${bitmap != null} iconRes=${iconResource?.resourceName}"
+        )
 
         setResult(RESULT_OK, result)
         finish()
+    }
+
+    /** A ShortcutIconResource pointing at the source app's own launcher icon. */
+    private fun sourceAppIconResource(packageName: String): Intent.ShortcutIconResource? = try {
+        val appInfo = packageManager.getApplicationInfo(packageName, 0)
+        if (appInfo.icon != 0) {
+            val resources = packageManager.getResourcesForApplication(appInfo)
+            Intent.ShortcutIconResource().apply {
+                this.packageName = packageName
+                this.resourceName = resources.getResourceName(appInfo.icon)
+            }
+        } else null
+    } catch (e: Exception) {
+        null
     }
 }
