@@ -3,6 +3,7 @@ package blue.steen.categoryshortcutlauncher.keys
 import androidx.room.Dao
 import androidx.room.Entity
 import androidx.room.Insert
+import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
 import androidx.room.Query
 import kotlinx.coroutines.flow.Flow
@@ -54,7 +55,8 @@ interface KeyDao {
     @Query("DELETE FROM key_bindings WHERE contextId = :id OR targetContextId = :id")
     suspend fun deleteBindingsReferencingContext(id: Long)
 
-    @Insert
+    /** REPLACE so saving an edited binding (same id) updates it in place. */
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertBinding(binding: KeyBindingEntity): Long
 
     @Query("DELETE FROM key_bindings WHERE id = :id")

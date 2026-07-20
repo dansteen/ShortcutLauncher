@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -36,6 +37,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
@@ -43,6 +45,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -77,30 +80,30 @@ class KeyboardShortcutsActivity : ComponentActivity() {
 
     private data class AppRow(val label: String, val pkg: String, val cls: String)
 
+    /** Editor target: which context the binding lives in, and (when editing) the binding. */
+    private data class EditorTarget(val contextId: Long?, val existing: KeyBindingEntity?)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val repo = KeyShortcutRepository.get(this)
         setContent {
             SettingsTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
-                    var addingIn by remember { mutableStateOf<AddTarget?>(null) }
-                    val target = addingIn
+                    var editor by remember { mutableStateOf<EditorTarget?>(null) }
+                    val target = editor
                     if (target == null) {
-                        ListScreen(repo, onAdd = { addingIn = it })
-                    } else {
-                        AddBindingScreen(
+                        ListScreen(
                             repo = repo,
-                            target = target,
-                            onDone = { addingIn = null }
+                            onAdd = { contextId -> editor = EditorTarget(contextId, null) },
+                            onEdit = { binding -> editor = EditorTarget(binding.contextId, binding) }
                         )
+                    } else {
+                        BindingEditorScreen(repo = repo, target = target, onDone = { editor = null })
                     }
                 }
             }
         }
     }
-
-    /** Which context the new binding belongs to (null = global). */
-    private data class AddTarget(val contextId: Long?)
 
     private fun serviceEnabled(): Boolean {
         val enabled = Settings.Secure.getString(
@@ -125,7 +128,11 @@ class KeyboardShortcutsActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun ListScreen(repo: KeyShortcutRepository, onAdd: (AddTarget) -> Unit) {
+    private fun ListScreen(
+        repo: KeyShortcutRepository,
+        onAdd: (Long?) -> Unit,
+        onEdit: (KeyBindingEntity) -> Unit
+    ) {
         val scope = rememberCoroutineScope()
         val contexts by repo.observeContexts().collectAsState(emptyList())
         val bindings by repo.observeBindings().collectAsState(emptyList())
@@ -215,7 +222,7 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                     } else if (activeId != null) {
                         TextButton(onClick = { repo.activateContext(null) }) { Text("Deactivate") }
                     }
-                    Button(onClick = { onAdd(AddTarget(selectedContext)) }) { Text("Add binding") }
+                    Button(onClick = { onAdd(selectedContext) }) { Text("Add binding") }
                 }
             }
 
@@ -224,7 +231,10 @@ class KeyboardShortcutsActivity : ComponentActivity() {
             LazyColumn(modifier = Modifier.fillMaxSize()) {
                 items(bindings.filter { it.contextId == selectedContext }, key = { it.id }) { binding ->
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onEdit(binding) }
+                            .padding(vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
@@ -283,13 +293,31 @@ class KeyboardShortcutsActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun AddBindingScreen(repo: KeyShortcutRepository, target: AddTarget, onDone: () -> Unit) {
+    private fun BindingEditorScreen(
+        repo: KeyShortcutRepository,
+        target: EditorTarget,
+        onDone: () -> Unit
+    ) {
         val scope = rememberCoroutineScope()
         val contexts by repo.observeContexts().collectAsState(emptyList())
-        var capturedKey by remember { mutableStateOf<Pair<Int, Int>?>(null) }
-        var launchAction by remember { mutableStateOf(true) }
+        val existing = target.existing
+
+        var combo by remember {
+            mutableStateOf(existing?.let { it.keyCode to it.metaMask })
+        }
+        var launchAction by remember {
+            mutableStateOf(existing?.actionType != KeyActionType.CONTEXT)
+        }
+        var selectedApp by remember {
+            mutableStateOf(
+                existing?.takeIf { it.actionType == KeyActionType.LAUNCH }?.let {
+                    AppRow(it.label, it.targetPackage ?: "", it.targetClass ?: "")
+                }
+            )
+        }
+        var selectedContextId by remember { mutableStateOf(existing?.targetContextId) }
+        var detecting by remember { mutableStateOf(false) }
         var appQuery by remember { mutableStateOf("") }
-        val captureFocus = remember { FocusRequester() }
 
         val apps by produceState(emptyList<AppRow>()) {
             value = withContext(Dispatchers.IO) {
@@ -300,64 +328,65 @@ class KeyboardShortcutsActivity : ComponentActivity() {
             }
         }
 
+        val canSave = combo != null &&
+            (if (launchAction) selectedApp != null else selectedContextId != null)
+
         Column(modifier = Modifier.fillMaxSize().statusBarsPadding().padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onDone) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                 }
-                Text("Add binding", style = MaterialTheme.typography.titleLarge)
+                Text(
+                    if (existing == null) "Add binding" else "Edit binding",
+                    style = MaterialTheme.typography.titleLarge
+                )
+                Spacer(modifier = Modifier.weight(1f))
+                Button(
+                    enabled = canSave,
+                    onClick = {
+                        val key = combo ?: return@Button
+                        val app = selectedApp
+                        val ctx = selectedContextId
+                        scope.launch {
+                            repo.addBinding(
+                                KeyBindingEntity(
+                                    id = existing?.id ?: 0,
+                                    contextId = target.contextId,
+                                    keyCode = key.first,
+                                    metaMask = key.second,
+                                    actionType = if (launchAction) KeyActionType.LAUNCH else KeyActionType.CONTEXT,
+                                    targetPackage = if (launchAction) app?.pkg else null,
+                                    targetClass = if (launchAction) app?.cls else null,
+                                    targetContextId = if (launchAction) null else ctx,
+                                    label = if (launchAction) app?.label.orEmpty()
+                                    else contexts.firstOrNull { it.id == ctx }?.name.orEmpty()
+                                )
+                            )
+                        }
+                        onDone()
+                    }
+                ) { Text("Save") }
             }
 
-            // Key capture: the box holds focus for the whole screen and grabs
-            // the next non-modifier key press as the combo.
-            val captured = capturedKey
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 12.dp)
-                    .height(64.dp)
-                    .background(
-                        MaterialTheme.colorScheme.surfaceVariant,
-                        RoundedCornerShape(12.dp)
-                    )
-                    // Key handlers must precede the focus target in the chain:
-                    // events dispatch to the focused node and only traverse
-                    // modifiers OUTSIDE it — a handler after focusable() is
-                    // unreachable and the capture silently never fires.
-                    .onPreviewKeyEvent { event ->
-                        if (event.type == KeyEventType.KeyDown) {
-                            val native = event.nativeKeyEvent
-                            if (!android.view.KeyEvent.isModifierKey(native.keyCode)) {
-                                capturedKey = native.keyCode to
-                                    KeyShortcutRepository.normalizeMeta(native.metaState)
-                                return@onPreviewKeyEvent true
-                            }
-                        }
-                        false
-                    }
-                    .focusRequester(captureFocus)
-                    .focusable()
-                    .clickable { captureFocus.requestFocus() },
-                contentAlignment = Alignment.Center
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    captured?.let { "Combo: " + KeyShortcutRepository.comboLabel(it.first, it.second) }
-                        ?: "Press the key combo now",
+                    combo?.let { "Combo: " + KeyShortcutRepository.comboLabel(it.first, it.second) }
+                        ?: "No key combo set",
                     style = MaterialTheme.typography.titleMedium,
-                    color = if (captured == null) MaterialTheme.colorScheme.onSurfaceVariant
-                    else MaterialTheme.colorScheme.primary
+                    color = if (combo == null) MaterialTheme.colorScheme.outline
+                    else MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.weight(1f)
                 )
-            }
-            // Grab focus so the very first keypress is captured with no tap.
-            DisposableEffect(Unit) {
-                captureFocus.requestFocus()
-                onDispose { }
+                OutlinedButton(onClick = { detecting = true }) { Text("Detect keys") }
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
                 RadioButton(selected = launchAction, onClick = { launchAction = true })
                 Text("Launch app", modifier = Modifier.clickable { launchAction = true })
-                Spacer16()
+                Spacer(modifier = Modifier.size(16.dp))
                 RadioButton(selected = !launchAction, onClick = { launchAction = false })
                 Text("Activate context", modifier = Modifier.clickable { launchAction = false })
             }
@@ -376,24 +405,11 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                 val filtered = apps.filter { it.label.contains(appQuery.trim(), ignoreCase = true) }
                 LazyColumn(modifier = Modifier.fillMaxSize().padding(top = 8.dp)) {
                     items(filtered, key = { it.pkg + "/" + it.cls }) { app ->
-                        AppPickRow(app, enabled = captured != null) {
-                            val key = capturedKey ?: return@AppPickRow
-                            scope.launch {
-                                repo.addBinding(
-                                    KeyBindingEntity(
-                                        contextId = target.contextId,
-                                        keyCode = key.first,
-                                        metaMask = key.second,
-                                        actionType = KeyActionType.LAUNCH,
-                                        targetPackage = app.pkg,
-                                        targetClass = app.cls,
-                                        targetContextId = null,
-                                        label = app.label
-                                    )
-                                )
-                            }
-                            onDone()
-                        }
+                        AppPickRow(
+                            app = app,
+                            selected = selectedApp?.let { it.pkg == app.pkg && it.cls == app.cls } == true,
+                            onClick = { selectedApp = app }
+                        )
                     }
                 }
             } else {
@@ -406,41 +422,88 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                 }
                 LazyColumn(modifier = Modifier.fillMaxSize()) {
                     items(contexts, key = { it.id }) { ctx ->
+                        val selected = selectedContextId == ctx.id
                         Text(
                             ctx.name,
                             style = MaterialTheme.typography.bodyLarge,
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .clickable { selectedContextId = ctx.id }
                                 .then(
-                                    if (captured != null) Modifier.clickable {
-                                        val key = capturedKey ?: return@clickable
-                                        scope.launch {
-                                            repo.addBinding(
-                                                KeyBindingEntity(
-                                                    contextId = target.contextId,
-                                                    keyCode = key.first,
-                                                    metaMask = key.second,
-                                                    actionType = KeyActionType.CONTEXT,
-                                                    targetPackage = null,
-                                                    targetClass = null,
-                                                    targetContextId = ctx.id,
-                                                    label = ctx.name
-                                                )
-                                            )
-                                        }
-                                        onDone()
-                                    } else Modifier
+                                    if (selected) Modifier.background(
+                                        MaterialTheme.colorScheme.primaryContainer,
+                                        RoundedCornerShape(8.dp)
+                                    ) else Modifier
                                 )
-                                .padding(vertical = 12.dp)
+                                .padding(vertical = 12.dp, horizontal = 8.dp)
                         )
                     }
                 }
             }
         }
+
+        if (detecting) {
+            DetectKeysDialog(
+                onDetected = { keyCode, metaMask ->
+                    combo = keyCode to metaMask
+                    detecting = false
+                },
+                onCancel = { detecting = false }
+            )
+        }
     }
 
     @Composable
-    private fun AppPickRow(app: AppRow, enabled: Boolean, onClick: () -> Unit) {
+    private fun DetectKeysDialog(onDetected: (Int, Int) -> Unit, onCancel: () -> Unit) {
+        val captureFocus = remember { FocusRequester() }
+        AlertDialog(
+            onDismissRequest = onCancel,
+            title = { Text("Detect keys") },
+            text = {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(72.dp)
+                        .background(
+                            MaterialTheme.colorScheme.surfaceVariant,
+                            RoundedCornerShape(12.dp)
+                        )
+                        // Handlers must precede the focus target in the chain,
+                        // or the focused node never routes key events to them.
+                        .onPreviewKeyEvent { event ->
+                            if (event.type == KeyEventType.KeyDown) {
+                                val native = event.nativeKeyEvent
+                                if (!android.view.KeyEvent.isModifierKey(native.keyCode)) {
+                                    onDetected(
+                                        native.keyCode,
+                                        KeyShortcutRepository.normalizeMeta(native.metaState)
+                                    )
+                                    return@onPreviewKeyEvent true
+                                }
+                            }
+                            false
+                        }
+                        .focusRequester(captureFocus)
+                        .focusable()
+                        .clickable { captureFocus.requestFocus() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        "Press the key combo now",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                // The dialog exists solely to capture — focus immediately.
+                LaunchedEffect(Unit) { captureFocus.requestFocus() }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = onCancel) { Text("Cancel") } }
+        )
+    }
+
+    @Composable
+    private fun AppPickRow(app: AppRow, selected: Boolean, onClick: () -> Unit) {
         val icon by produceState<ImageBitmap?>(null, app.pkg, app.cls) {
             value = withContext(Dispatchers.IO) {
                 LauncherRepository.get(this@KeyboardShortcutsActivity).inventory.appIcon(app.pkg, app.cls)
@@ -449,8 +512,14 @@ class KeyboardShortcutsActivity : ComponentActivity() {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .then(if (enabled) Modifier.clickable(onClick = onClick) else Modifier)
-                .padding(vertical = 8.dp),
+                .clickable(onClick = onClick)
+                .then(
+                    if (selected) Modifier.background(
+                        MaterialTheme.colorScheme.primaryContainer,
+                        RoundedCornerShape(8.dp)
+                    ) else Modifier
+                )
+                .padding(vertical = 8.dp, horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             val bmp = icon
@@ -463,13 +532,8 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                 app.label,
                 modifier = Modifier.padding(start = 16.dp),
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                color = if (enabled) MaterialTheme.colorScheme.onSurface
-                else MaterialTheme.colorScheme.outline
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
-
-    @Composable
-    private fun Spacer16() = Box(modifier = Modifier.size(16.dp))
 }
