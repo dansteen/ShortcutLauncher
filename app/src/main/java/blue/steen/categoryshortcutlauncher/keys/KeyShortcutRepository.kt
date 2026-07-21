@@ -41,11 +41,12 @@ class KeyShortcutRepository private constructor(context: Context) {
     /**
      * While > 0 the accessibility service stops filtering key events
      * entirely (it clears FLAG_REQUEST_FILTER_KEY_EVENTS), so physical keys
-     * go straight to the focused window. Held while the console is open —
-     * filtering round-trips every keystroke through this process, and while
-     * the console is starting up the busy main thread makes those replies
-     * race the system's dispatch timeout, duplicating keys — and while the
-     * Detect-keys modal captures a combo that must not fire its binding.
+     * go straight to the focused window. Held by the Detect-keys modal: the
+     * combo being captured must not fire whatever it's currently bound to.
+     * (The console briefly held this too while chasing duplicated startup
+     * keystrokes — the culprit turned out to be OTHER key-filtering a11y
+     * services, since retired, and the hold made combos dead for seconds
+     * after the console closed.)
      */
     private val _keyFilterBypass = MutableStateFlow(0)
     val keyFilterBypass: StateFlow<Int> = _keyFilterBypass

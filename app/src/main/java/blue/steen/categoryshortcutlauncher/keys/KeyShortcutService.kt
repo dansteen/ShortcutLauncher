@@ -100,20 +100,9 @@ class KeyShortcutService : AccessibilityService() {
     private fun runAction(binding: KeyBindingEntity) {
         when (binding.actionType) {
             KeyActionType.LAUNCH -> launchApp(binding)
-            KeyActionType.CONSOLE -> {
-                // Stop filtering BEFORE the window exists so the very first
-                // keystrokes skip this process; the activity holds its own
-                // bypass from onStart, this timed one just covers startup.
-                val repo = KeyShortcutRepository.get(this)
-                repo.acquireKeyFilterBypass()
-                scope.launch {
-                    delay(3000)
-                    repo.releaseKeyFilterBypass()
-                }
-                tryStart(
-                    Intent(this, blue.steen.categoryshortcutlauncher.console.ConsoleActivity::class.java)
-                )
-            }
+            KeyActionType.CONSOLE -> tryStart(
+                Intent(this, blue.steen.categoryshortcutlauncher.console.ConsoleActivity::class.java)
+            )
             KeyActionType.CONTEXT -> {
                 KeyShortcutRepository.get(this).activateContext(binding.targetContextId)
                 val context = binding.targetContextId?.let { contextsById[it] }
