@@ -55,6 +55,29 @@ class KeyShortcutService : AccessibilityService() {
                 contextsById = list.associateBy { it.id }
             }
         }
+        scope.launch {
+            repo.keyFilterBypass.collect { count -> setKeyFiltering(enabled = count == 0) }
+        }
+    }
+
+    /**
+     * Toggles FLAG_REQUEST_FILTER_KEY_EVENTS. While disabled, physical keys
+     * skip the round-trip through this process entirely — no matching, and
+     * no reply racing the system's per-event dispatch timeout.
+     */
+    private fun setKeyFiltering(enabled: Boolean) {
+        val info = serviceInfo ?: return
+        val has = info.flags and AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS != 0
+        if (enabled == has) return
+        // Any tracked DOWNs will never see their UP through the filter.
+        consumedDowns.clear()
+        serviceInfo = info.apply {
+            flags = if (enabled) {
+                flags or AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
+            } else {
+                flags and AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS.inv()
+            }
+        }
     }
 
     override fun onKeyEvent(event: KeyEvent): Boolean {
@@ -63,9 +86,9 @@ class KeyShortcutService : AccessibilityService() {
         }
         if (event.action != KeyEvent.ACTION_DOWN) return false
 
-        // Detect-keys modal open: pass everything through unmatched so the
-        // combo being captured can't fire an existing binding.
-        if (KeyShortcutRepository.get(this).suspendMatching) return false
+        // Bypass active (console open / detect modal): pass everything
+        // through untouched even if the flag change hasn't landed yet.
+        if (KeyShortcutRepository.get(this).keyFilterBypass.value > 0) return false
 
         val combo = event.keyCode to KeyShortcutRepository.normalizeMeta(event.metaState)
         val binding = bindings[combo] ?: return false
@@ -77,9 +100,20 @@ class KeyShortcutService : AccessibilityService() {
     private fun runAction(binding: KeyBindingEntity) {
         when (binding.actionType) {
             KeyActionType.LAUNCH -> launchApp(binding)
-            KeyActionType.CONSOLE -> tryStart(
-                Intent(this, blue.steen.categoryshortcutlauncher.console.ConsoleActivity::class.java)
-            )
+            KeyActionType.CONSOLE -> {
+                // Stop filtering BEFORE the window exists so the very first
+                // keystrokes skip this process; the activity holds its own
+                // bypass from onStart, this timed one just covers startup.
+                val repo = KeyShortcutRepository.get(this)
+                repo.acquireKeyFilterBypass()
+                scope.launch {
+                    delay(3000)
+                    repo.releaseKeyFilterBypass()
+                }
+                tryStart(
+                    Intent(this, blue.steen.categoryshortcutlauncher.console.ConsoleActivity::class.java)
+                )
+            }
             KeyActionType.CONTEXT -> {
                 KeyShortcutRepository.get(this).activateContext(binding.targetContextId)
                 val context = binding.targetContextId?.let { contextsById[it] }

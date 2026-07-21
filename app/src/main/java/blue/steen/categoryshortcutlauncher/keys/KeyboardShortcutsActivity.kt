@@ -1125,14 +1125,14 @@ class KeyboardShortcutsActivity : ComponentActivity() {
     @Composable
     private fun DetectKeysDialog(onDetected: (Int, Int) -> Unit, onCancel: () -> Unit) {
         val captureFocus = remember { FocusRequester() }
-        // While this modal is open the accessibility service must pass every
-        // key through unmatched: the combo being captured may be bound in the
-        // currently active context (or globally) and would otherwise fire
-        // that action instead of being detected.
+        // While this modal is open the accessibility service stops filtering
+        // keys entirely: the combo being captured may be bound in the active
+        // context (or globally) and would otherwise fire that action instead
+        // of being detected — and unfiltered keys reach this dialog directly.
         val repo = remember { KeyShortcutRepository.get(this@KeyboardShortcutsActivity) }
         DisposableEffect(Unit) {
-            repo.suspendMatching = true
-            onDispose { repo.suspendMatching = false }
+            repo.acquireKeyFilterBypass()
+            onDispose { repo.releaseKeyFilterBypass() }
         }
         AlertDialog(
             onDismissRequest = onCancel,

@@ -39,12 +39,24 @@ class KeyShortcutRepository private constructor(context: Context) {
         }
 
     /**
-     * While true (the Detect-keys modal is open) the accessibility service
-     * passes every key event through unmatched — otherwise pressing the combo
-     * being captured would fire whatever it's currently bound to.
+     * While > 0 the accessibility service stops filtering key events
+     * entirely (it clears FLAG_REQUEST_FILTER_KEY_EVENTS), so physical keys
+     * go straight to the focused window. Held while the console is open —
+     * filtering round-trips every keystroke through this process, and while
+     * the console is starting up the busy main thread makes those replies
+     * race the system's dispatch timeout, duplicating keys — and while the
+     * Detect-keys modal captures a combo that must not fire its binding.
      */
-    @Volatile
-    var suspendMatching: Boolean = false
+    private val _keyFilterBypass = MutableStateFlow(0)
+    val keyFilterBypass: StateFlow<Int> = _keyFilterBypass
+
+    fun acquireKeyFilterBypass() {
+        _keyFilterBypass.value += 1
+    }
+
+    fun releaseKeyFilterBypass() {
+        _keyFilterBypass.value = (_keyFilterBypass.value - 1).coerceAtLeast(0)
+    }
 
     fun activateContext(contextId: Long?) {
         _activeContextId.value = contextId

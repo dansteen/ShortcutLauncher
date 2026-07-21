@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.dp
 import blue.steen.categoryshortcutlauncher.data.ItemEntity
 import blue.steen.categoryshortcutlauncher.data.ItemKind
 import blue.steen.categoryshortcutlauncher.data.LauncherRepository
+import blue.steen.categoryshortcutlauncher.keys.KeyShortcutRepository
 import blue.steen.categoryshortcutlauncher.ui.SettingsTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -77,6 +78,19 @@ class ConsoleActivity : ComponentActivity() {
                 ConsoleScreen()
             }
         }
+    }
+
+    // While visible, the accessibility service stops filtering keys: the
+    // filter round-trips every keystroke through this (busy) process and
+    // replies racing the dispatcher timeout duplicated typed characters.
+    override fun onStart() {
+        super.onStart()
+        KeyShortcutRepository.get(this).acquireKeyFilterBypass()
+    }
+
+    override fun onStop() {
+        KeyShortcutRepository.get(this).releaseKeyFilterBypass()
+        super.onStop()
     }
 
     private fun copyToClipboard(text: String) {
