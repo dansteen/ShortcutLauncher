@@ -142,6 +142,20 @@
                 android:name="android.accessibilityservice"
                 android:resource="@xml/key_shortcut_service"/>
         </service>
+
+        <!-- Physical-keyboard layouts (Caps Lock as Escape). Selectable in
+             Settings > General management > Physical keyboard. -->
+        <receiver
+            android:name="blue.steen.categoryshortcutlauncher.keys.KeyboardLayoutsReceiver"
+            android:exported="true"
+            android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.hardware.input.action.QUERY_KEYBOARD_LAYOUTS"/>
+            </intent-filter>
+            <meta-data
+                android:name="android.hardware.input.metadata.KEYBOARD_LAYOUTS"
+                android:resource="@xml/keyboard_layouts"/>
+        </receiver>
     </application>
 
 </manifest>

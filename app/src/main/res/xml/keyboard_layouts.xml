@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<keyboard-layouts xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- keyboardLocale/keyboardLayoutType are required for the layout to
+         appear in the per-language physical keyboard picker on Android 14+
+         (it filters on them). -->
+    <keyboard-layout
+        android:name="english_us_caps_esc"
+        android:label="@string/layout_caps_as_esc"
+        android:keyboardLayout="@raw/english_us_caps_esc"
+        android:keyboardLocale="en-US"
+        android:keyboardLayoutType="qwerty" />
+</keyboard-layouts>

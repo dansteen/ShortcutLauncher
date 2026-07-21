@@ -2,5 +2,6 @@
     <string name="app_name">Keyboard Launcher</string>
     <string name="fire_app_shortcut">Trigger App Shortcut</string>
     <string name="keyboard_shortcuts">Keyboard Shortcuts</string>
+    <string name="layout_caps_as_esc">English (US), Caps Lock as Escape</string>
     <string name="key_service_description">Lets Keyboard Launcher run your configured keyboard shortcuts (launch apps, switch shortcut contexts) from anywhere. Key events are only matched against your bindings and are never recorded.</string>
 </resources>
