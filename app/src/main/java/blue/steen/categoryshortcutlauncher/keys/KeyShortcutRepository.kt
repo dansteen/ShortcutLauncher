@@ -71,6 +71,38 @@ class KeyShortcutRepository private constructor(context: Context) {
         _keyFilterBypass.value = (_keyFilterBypass.value - 1).coerceAtLeast(0)
     }
 
+    /** Placement of the gesture draw handles the service overlays on screen edges. */
+    data class GestureAreaConfig(
+        val leftEdge: Boolean,
+        val rightEdge: Boolean,
+        /** Strip center as a percentage of screen height. */
+        val positionPercent: Int,
+        val lengthDp: Int,
+        val thicknessDp: Int
+    )
+
+    private val _gestureArea = MutableStateFlow(loadGestureArea())
+    val gestureArea: StateFlow<GestureAreaConfig> = _gestureArea
+
+    private fun loadGestureArea() = GestureAreaConfig(
+        leftEdge = prefs.getBoolean(PREF_GESTURE_LEFT, false),
+        rightEdge = prefs.getBoolean(PREF_GESTURE_RIGHT, true),
+        positionPercent = prefs.getInt(PREF_GESTURE_POSITION, 50),
+        lengthDp = prefs.getInt(PREF_GESTURE_LENGTH, 140),
+        thicknessDp = prefs.getInt(PREF_GESTURE_THICKNESS, 10)
+    )
+
+    fun setGestureArea(config: GestureAreaConfig) {
+        prefs.edit()
+            .putBoolean(PREF_GESTURE_LEFT, config.leftEdge)
+            .putBoolean(PREF_GESTURE_RIGHT, config.rightEdge)
+            .putInt(PREF_GESTURE_POSITION, config.positionPercent)
+            .putInt(PREF_GESTURE_LENGTH, config.lengthDp)
+            .putInt(PREF_GESTURE_THICKNESS, config.thicknessDp)
+            .apply()
+        _gestureArea.value = config
+    }
+
     fun activateContext(contextId: Long?) {
         _activeContextId.value = contextId
         prefs.edit().putLong(PREF_ACTIVE, contextId ?: -1L).apply()
@@ -107,6 +139,11 @@ class KeyShortcutRepository private constructor(context: Context) {
 
     companion object {
         private const val PREF_ACTIVE = "active_context_id"
+        private const val PREF_GESTURE_LEFT = "gesture_area_left"
+        private const val PREF_GESTURE_RIGHT = "gesture_area_right"
+        private const val PREF_GESTURE_POSITION = "gesture_area_position"
+        private const val PREF_GESTURE_LENGTH = "gesture_area_length"
+        private const val PREF_GESTURE_THICKNESS = "gesture_area_thickness"
 
         const val META_MASK = KeyEvent.META_CTRL_ON or KeyEvent.META_ALT_ON or
             KeyEvent.META_SHIFT_ON or KeyEvent.META_META_ON

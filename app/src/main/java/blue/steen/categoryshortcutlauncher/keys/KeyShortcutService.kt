@@ -47,7 +47,7 @@ class KeyShortcutService : AccessibilityService() {
     private var contextsById: Map<Long, KeyContextEntity> = emptyMap()
     private val consumedDowns = mutableSetOf<Int>()
     private var flashView: View? = null
-    private var gestureStrip: View? = null
+    private val gestureStrips = mutableListOf<View>()
     private var gestureCanvas: GestureTrailView? = null
 
     override fun onServiceConnected() {
@@ -70,7 +70,9 @@ class KeyShortcutService : AccessibilityService() {
         scope.launch {
             repo.effectiveGestures.collect { gestureShortcuts = it }
         }
-        addGestureStrip()
+        scope.launch {
+            repo.gestureArea.collect { applyGestureArea(it) }
+        }
     }
 
     /**
@@ -297,15 +299,26 @@ class KeyShortcutService : AccessibilityService() {
     // ------------------------------------------------------------- gestures
 
     /**
-     * A thin always-on handle at the right screen edge. A drag starting on
-     * it becomes a glyph: this window received the DOWN so it owns the
-     * pointer stream for the whole stroke (raw coordinates roam the full
-     * screen), while a full-screen non-touchable overlay draws the trail.
+     * Thin always-on handles at screen edges, per the user's gesture-area
+     * config. A drag starting on one becomes a glyph: the strip window
+     * received the DOWN so it owns the pointer stream for the whole stroke
+     * (raw coordinates roam the full screen), while a full-screen
+     * non-touchable overlay draws the trail.
      */
-    @SuppressLint("ClickableViewAccessibility")
-    private fun addGestureStrip() {
-        if (gestureStrip != null) return
+    private fun applyGestureArea(config: KeyShortcutRepository.GestureAreaConfig) {
         val windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        gestureStrips.forEach { runCatching { windowManager.removeView(it) } }
+        gestureStrips.clear()
+        if (config.rightEdge) addGestureStrip(windowManager, config, leftSide = false)
+        if (config.leftEdge) addGestureStrip(windowManager, config, leftSide = true)
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun addGestureStrip(
+        windowManager: WindowManager,
+        config: KeyShortcutRepository.GestureAreaConfig,
+        leftSide: Boolean
+    ) {
         val density = resources.displayMetrics.density
         val strip = View(this).apply {
             background = GradientDrawable().apply {
@@ -339,14 +352,18 @@ class KeyShortcutService : AccessibilityService() {
                 else -> false
             }
         }
+        val lengthPx = (config.lengthDp * density).toInt()
+        val screenHeight = resources.displayMetrics.heightPixels
         val params = WindowManager.LayoutParams(
-            (10 * density).toInt(),
-            (140 * density).toInt(),
+            (config.thicknessDp * density).toInt(),
+            lengthPx,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            gravity = Gravity.TOP or (if (leftSide) Gravity.START else Gravity.END)
+            y = (screenHeight * config.positionPercent / 100 - lengthPx / 2)
+                .coerceIn(0, maxOf(0, screenHeight - lengthPx))
         }
         try {
             windowManager.addView(strip, params)
@@ -358,7 +375,7 @@ class KeyShortcutService : AccessibilityService() {
             strip.systemGestureExclusionRects =
                 listOf(Rect(0, 0, strip.width, strip.height))
         }
-        gestureStrip = strip
+        gestureStrips.add(strip)
     }
 
     private fun showGestureCanvas() {
@@ -502,8 +519,8 @@ class KeyShortcutService : AccessibilityService() {
         flashView?.let { runCatching { windowManager.removeView(it) } }
         flashView = null
         hideGestureCanvas()
-        gestureStrip?.let { runCatching { windowManager.removeView(it) } }
-        gestureStrip = null
+        gestureStrips.forEach { runCatching { windowManager.removeView(it) } }
+        gestureStrips.clear()
         scope.cancel()
         super.onDestroy()
     }
