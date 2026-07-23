@@ -4,8 +4,11 @@ import android.content.Context
 import android.view.KeyEvent
 import blue.steen.categoryshortcutlauncher.data.LauncherDatabase
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
 
 /**
@@ -37,6 +40,26 @@ class KeyShortcutRepository private constructor(context: Context) {
                 .forEach { resolved[it.keyCode!! to (it.metaMask ?: 0)] = it }
             resolved
         }
+
+    /**
+     * Capture mode: while true (a gesture editor is open), the service does
+     * not match strokes drawn from the edge handles — it normalizes and
+     * emits them here instead, so recording happens with exactly the
+     * runtime geometry (full screen, started from a real handle).
+     */
+    private val _gestureCaptureActive = MutableStateFlow(false)
+    val gestureCaptureActive: Boolean get() = _gestureCaptureActive.value
+
+    fun setGestureCapture(active: Boolean) {
+        _gestureCaptureActive.value = active
+    }
+
+    private val _capturedStrokes = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    val capturedStrokes: SharedFlow<String> = _capturedStrokes.asSharedFlow()
+
+    fun offerCapturedStroke(stroke: String) {
+        _capturedStrokes.tryEmit(stroke)
+    }
 
     fun observeGestures(): Flow<List<GestureEntity>> = dao.observeGestures()
 

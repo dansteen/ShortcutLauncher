@@ -255,7 +255,6 @@ class KeyboardShortcutsActivity : ComponentActivity() {
         val gestureStrokes = remember(gestures) { gestures.associate { it.id to it.stroke } }
 
         var selectedContext by remember { mutableStateOf<Long?>(null) }
-        var gestureLibrary by remember { mutableStateOf(false) }
         var addContextDialog by remember { mutableStateOf(false) }
         var editContext by remember { mutableStateOf<KeyContextEntity?>(null) }
         var showContextInfo by remember { mutableStateOf(false) }
@@ -340,7 +339,6 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                     } else if (activeId != null) {
                         TextButton(onClick = { repo.activateContext(null) }) { Text("Deactivate") }
                     }
-                    TextButton(onClick = { gestureLibrary = true }) { Text("Gestures") }
                     Button(onClick = { onAdd(selectedContext) }) { Text("Add shortcut") }
                 }
             }
@@ -383,15 +381,6 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                     }
                 }
             }
-        }
-
-        if (gestureLibrary) {
-            GestureLibraryDialog(
-                repo = repo,
-                gestures = gestures,
-                bindings = bindings,
-                onClose = { gestureLibrary = false }
-            )
         }
 
         if (showContextInfo) {
@@ -846,6 +835,7 @@ class KeyboardShortcutsActivity : ComponentActivity() {
 
         if (creatingGesture) {
             GestureEditorDialog(
+                repo = repo,
                 title = "New gesture",
                 initialName = "",
                 initialStroke = null,
@@ -1230,272 +1220,6 @@ class KeyboardShortcutsActivity : ComponentActivity() {
             confirmButton = {},
             dismissButton = { TextButton(onClick = onCancel) { Text("Cancel") } }
         )
-    }
-
-    /** Create or edit a library gesture: a name plus a drawn glyph. */
-    @Composable
-    private fun GestureEditorDialog(
-        title: String,
-        initialName: String,
-        initialStroke: String?,
-        onSave: (String, String) -> Unit,
-        onCancel: () -> Unit
-    ) {
-        var name by remember { mutableStateOf(initialName) }
-        val points = remember { mutableStateListOf<Offset>() }
-        var drawn by remember { mutableStateOf(false) }
-        AlertDialog(
-            onDismissRequest = onCancel,
-            title = { Text(title) },
-            text = {
-                Column {
-                    OutlinedTextField(
-                        value = name,
-                        onValueChange = { name = it },
-                        singleLine = true,
-                        placeholder = { Text("Name (e.g. \"C loop\")") },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Text(
-                        "Draw the glyph in one stroke. Distinct shapes (letters, " +
-                            "loops, angles) match most reliably.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.outline,
-                        modifier = Modifier.padding(vertical = 8.dp)
-                    )
-                    val strokeColor = MaterialTheme.colorScheme.primary
-                    Box {
-                        Canvas(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(300.dp)
-                                .background(
-                                    MaterialTheme.colorScheme.surfaceVariant,
-                                    RoundedCornerShape(16.dp)
-                                )
-                                .pointerInput(Unit) {
-                                    detectDragGestures(
-                                        onDragStart = { start ->
-                                            points.clear()
-                                            drawn = false
-                                            points.add(start)
-                                        },
-                                        onDrag = { change, _ -> points.add(change.position) },
-                                        onDragEnd = { drawn = true }
-                                    )
-                                }
-                        ) {
-                            if (points.size > 1) {
-                                val path = Path().apply {
-                                    moveTo(points[0].x, points[0].y)
-                                    for (i in 1 until points.size) {
-                                        lineTo(points[i].x, points[i].y)
-                                    }
-                                }
-                                drawPath(
-                                    path,
-                                    color = strokeColor,
-                                    style = Stroke(
-                                        width = 10f,
-                                        cap = StrokeCap.Round,
-                                        join = StrokeJoin.Round
-                                    )
-                                )
-                            }
-                        }
-                        // Editing without redrawing keeps the stored glyph.
-                        if (points.isEmpty() && initialStroke != null) {
-                            Box(modifier = Modifier.padding(16.dp)) {
-                                GestureThumbnail(initialStroke, size = 72.dp)
-                            }
-                        }
-                    }
-                    if (points.isNotEmpty()) {
-                        TextButton(onClick = { points.clear(); drawn = false }) { Text("Clear") }
-                    }
-                }
-            },
-            confirmButton = {
-                val hasStroke = (drawn && points.size >= 8) || initialStroke != null
-                TextButton(
-                    enabled = hasStroke && name.isNotBlank(),
-                    onClick = {
-                        val stroke = if (drawn && points.size >= 8) {
-                            GestureGlyphs.serialize(
-                                GestureGlyphs.normalize(
-                                    points.map { GestureGlyphs.Point(it.x, it.y) }
-                                )
-                            )
-                        } else {
-                            initialStroke
-                        }
-                        if (stroke.isNullOrEmpty()) onCancel() else onSave(name.trim(), stroke)
-                    }
-                ) { Text("Save") }
-            },
-            dismissButton = { TextButton(onClick = onCancel) { Text("Cancel") } }
-        )
-    }
-
-    /** Pick a library gesture for a shortcut (or jump to creating one). */
-    @Composable
-    private fun GesturePickDialog(
-        gestures: List<GestureEntity>,
-        onPick: (Long) -> Unit,
-        onNew: () -> Unit,
-        onCancel: () -> Unit
-    ) {
-        AlertDialog(
-            onDismissRequest = onCancel,
-            title = { Text("Which gesture?") },
-            text = {
-                Column {
-                    if (gestures.isEmpty()) {
-                        Text("No gestures yet — create the first one.")
-                    } else {
-                        LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
-                            items(gestures, key = { it.id }) { g ->
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { onPick(g.id) }
-                                        .padding(vertical = 10.dp)
-                                ) {
-                                    GestureThumbnail(g.stroke, size = 36.dp)
-                                    Spacer(modifier = Modifier.width(16.dp))
-                                    Text(g.name, style = MaterialTheme.typography.bodyLarge)
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = { TextButton(onClick = onNew) { Text("New gesture…") } },
-            dismissButton = { TextButton(onClick = onCancel) { Text("Cancel") } }
-        )
-    }
-
-    /** Manage the gesture library: create, rename/redraw, delete. */
-    @Composable
-    private fun GestureLibraryDialog(
-        repo: KeyShortcutRepository,
-        gestures: List<GestureEntity>,
-        bindings: List<KeyBindingEntity>,
-        onClose: () -> Unit
-    ) {
-        val scope = rememberCoroutineScope()
-        var editing by remember { mutableStateOf<GestureEntity?>(null) }
-        var creating by remember { mutableStateOf(false) }
-
-        AlertDialog(
-            onDismissRequest = onClose,
-            title = { Text("Gestures") },
-            text = {
-                Column {
-                    Text(
-                        "Reusable glyphs. Apply one to any shortcut — the same " +
-                            "glyph can do different things per context.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.outline,
-                        modifier = Modifier.padding(bottom = 8.dp)
-                    )
-                    if (gestures.isEmpty()) {
-                        Text("No gestures yet.")
-                    } else {
-                        LazyColumn(modifier = Modifier.heightIn(max = 400.dp)) {
-                            items(gestures, key = { it.id }) { g ->
-                                val uses = bindings.count { it.gestureId == g.id }
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { editing = g }
-                                        .padding(vertical = 8.dp)
-                                ) {
-                                    GestureThumbnail(g.stroke, size = 36.dp)
-                                    Spacer(modifier = Modifier.width(16.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(g.name, style = MaterialTheme.typography.bodyLarge)
-                                        Text(
-                                            if (uses == 1) "Used by 1 shortcut"
-                                            else "Used by $uses shortcuts",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.outline
-                                        )
-                                    }
-                                    IconButton(onClick = {
-                                        scope.launch { repo.deleteGesture(g.id) }
-                                    }) {
-                                        Icon(
-                                            Icons.Filled.Close,
-                                            contentDescription = "Delete gesture"
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = { TextButton(onClick = { creating = true }) { Text("New gesture…") } },
-            dismissButton = { TextButton(onClick = onClose) { Text("Done") } }
-        )
-
-        if (creating) {
-            GestureEditorDialog(
-                title = "New gesture",
-                initialName = "",
-                initialStroke = null,
-                onSave = { name, stroke ->
-                    creating = false
-                    scope.launch { repo.addGesture(name, stroke) }
-                },
-                onCancel = { creating = false }
-            )
-        }
-
-        editing?.let { g ->
-            GestureEditorDialog(
-                title = "Edit gesture",
-                initialName = g.name,
-                initialStroke = g.stroke,
-                onSave = { name, stroke ->
-                    editing = null
-                    scope.launch { repo.updateGesture(g.id, name, stroke) }
-                },
-                onCancel = { editing = null }
-            )
-        }
-    }
-
-    /** Tiny polyline preview of a stored (normalized) gesture. */
-    @Composable
-    private fun GestureThumbnail(gesture: String, size: Dp) {
-        val points = remember(gesture) { GestureGlyphs.deserialize(gesture) }
-        if (points.size < 2) return
-        val color = MaterialTheme.colorScheme.primary
-        Canvas(modifier = Modifier.size(size)) {
-            val minX = points.minOf { it.x }
-            val maxX = points.maxOf { it.x }
-            val minY = points.minOf { it.y }
-            val maxY = points.maxOf { it.y }
-            val span = maxOf(maxX - minX, maxY - minY, 1f)
-            val scale = (this.size.minDimension * 0.9f) / span
-            val offsetX = (this.size.width - (maxX - minX) * scale) / 2f
-            val offsetY = (this.size.height - (maxY - minY) * scale) / 2f
-            val path = Path()
-            points.forEachIndexed { i, p ->
-                val x = (p.x - minX) * scale + offsetX
-                val y = (p.y - minY) * scale + offsetY
-                if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
-            }
-            drawPath(
-                path,
-                color = color,
-                style = Stroke(width = 3f, cap = StrokeCap.Round, join = StrokeJoin.Round)
-            )
-        }
     }
 
     @Composable

@@ -1,0 +1,180 @@
+package blue.steen.categoryshortcutlauncher.keys
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+
+/** Tiny polyline preview of a stored (normalized) gesture. */
+@Composable
+fun GestureThumbnail(gesture: String, size: Dp) {
+    val points = remember(gesture) { GestureGlyphs.deserialize(gesture) }
+    if (points.size < 2) return
+    val color = MaterialTheme.colorScheme.primary
+    Canvas(modifier = Modifier.size(size)) {
+        val minX = points.minOf { it.x }
+        val maxX = points.maxOf { it.x }
+        val minY = points.minOf { it.y }
+        val maxY = points.maxOf { it.y }
+        val span = maxOf(maxX - minX, maxY - minY, 1f)
+        val scale = (this.size.minDimension * 0.9f) / span
+        val offsetX = (this.size.width - (maxX - minX) * scale) / 2f
+        val offsetY = (this.size.height - (maxY - minY) * scale) / 2f
+        val path = Path()
+        points.forEachIndexed { i, p ->
+            val x = (p.x - minX) * scale + offsetX
+            val y = (p.y - minY) * scale + offsetY
+            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+        }
+        drawPath(
+            path,
+            color = color,
+            style = Stroke(width = 3f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+    }
+}
+
+/**
+ * Create or edit a library gesture. Recording uses the REAL runtime path:
+ * while this dialog is open the service is in capture mode, so a stroke
+ * drawn from an edge handle (full screen, exactly like firing) lands here
+ * as the new template instead of being matched.
+ */
+@Composable
+fun GestureEditorDialog(
+    repo: KeyShortcutRepository,
+    title: String,
+    initialName: String,
+    initialStroke: String?,
+    onSave: (String, String) -> Unit,
+    onCancel: () -> Unit
+) {
+    var name by remember { mutableStateOf(initialName) }
+    var stroke by remember { mutableStateOf(initialStroke) }
+
+    DisposableEffect(Unit) {
+        repo.setGestureCapture(true)
+        onDispose { repo.setGestureCapture(false) }
+    }
+    LaunchedEffect(Unit) {
+        repo.capturedStrokes.collect { stroke = it }
+    }
+
+    AlertDialog(
+        onDismissRequest = onCancel,
+        title = { Text(title) },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    singleLine = true,
+                    placeholder = { Text("Name (e.g. \"C loop\")") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text(
+                    "Now draw the glyph from an edge handle — the whole screen " +
+                        "is the canvas, exactly like firing it. Draw again to replace.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.outline,
+                    modifier = Modifier.padding(vertical = 8.dp)
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(top = 4.dp)
+                ) {
+                    val current = stroke
+                    if (current != null) {
+                        GestureThumbnail(current, size = 84.dp)
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text(
+                            if (current == initialStroke) "Current glyph" else "Captured",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    } else {
+                        Text(
+                            "Waiting for a stroke…",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.outline
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = name.isNotBlank() && stroke != null,
+                onClick = { stroke?.let { onSave(name.trim(), it) } }
+            ) { Text("Save") }
+        },
+        dismissButton = { TextButton(onClick = onCancel) { Text("Cancel") } }
+    )
+}
+
+/** Pick a library gesture for a shortcut (or jump to creating one). */
+@Composable
+fun GesturePickDialog(
+    gestures: List<GestureEntity>,
+    onPick: (Long) -> Unit,
+    onNew: () -> Unit,
+    onCancel: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onCancel,
+        title = { Text("Which gesture?") },
+        text = {
+            Column {
+                if (gestures.isEmpty()) {
+                    Text("No gestures yet — create the first one.")
+                } else {
+                    LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
+                        items(gestures, key = { it.id }) { g ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onPick(g.id) }
+                                    .padding(vertical = 10.dp)
+                            ) {
+                                GestureThumbnail(g.stroke, size = 36.dp)
+                                Spacer(modifier = Modifier.width(16.dp))
+                                Text(g.name, style = MaterialTheme.typography.bodyLarge)
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onNew) { Text("New gesture…") } },
+        dismissButton = { TextButton(onClick = onCancel) { Text("Cancel") } }
+    )
+}

@@ -1,0 +1,252 @@
+package blue.steen.categoryshortcutlauncher.ui.settings
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import blue.steen.categoryshortcutlauncher.keys.GestureEditorDialog
+import blue.steen.categoryshortcutlauncher.keys.GestureEntity
+import blue.steen.categoryshortcutlauncher.keys.GestureThumbnail
+import blue.steen.categoryshortcutlauncher.keys.KeyShortcutRepository
+import blue.steen.categoryshortcutlauncher.ui.SettingsTheme
+import kotlinx.coroutines.launch
+
+/**
+ * The gesture home: the draw-handle configuration on top (edges, position,
+ * size, mirroring — applied live) and the gesture library below. Recording
+ * happens through the real edge handles while the editor dialog is open,
+ * so templates share runtime geometry.
+ */
+class GestureAreaActivity : ComponentActivity() {
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            SettingsTheme {
+                Surface(modifier = Modifier.fillMaxSize()) {
+                    GestureAreaScreen()
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun GestureAreaScreen() {
+        val repo = remember { KeyShortcutRepository.get(this) }
+        val scope = rememberCoroutineScope()
+        val gestures by repo.observeGestures().collectAsState(emptyList())
+        val bindings by repo.observeBindings().collectAsState(emptyList())
+        var config by remember { mutableStateOf(repo.gestureArea.value) }
+        var creating by remember { mutableStateOf(false) }
+        var editing by remember { mutableStateOf<GestureEntity?>(null) }
+
+        fun update(new: KeyShortcutRepository.GestureAreaConfig) {
+            config = new
+            repo.setGestureArea(new)
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .padding(16.dp)
+        ) {
+            Text("Gesture area", style = MaterialTheme.typography.titleLarge)
+            Text(
+                "Drags starting on an edge handle draw a gesture. Changes " +
+                    "apply immediately — watch the screen edges.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.outline,
+                modifier = Modifier.padding(bottom = 8.dp)
+            )
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Right edge")
+                Switch(
+                    checked = config.rightEdge,
+                    onCheckedChange = { update(config.copy(rightEdge = it)) }
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                Text("Left edge")
+                Switch(
+                    checked = config.leftEdge,
+                    onCheckedChange = { update(config.copy(leftEdge = it)) }
+                )
+                Spacer(modifier = Modifier.weight(1f))
+                Text("Match mirrored")
+                Switch(
+                    checked = config.matchMirrored,
+                    onCheckedChange = { update(config.copy(matchMirrored = it)) }
+                )
+            }
+            if (!config.leftEdge && !config.rightEdge) {
+                Text(
+                    "Both edges off — gesture shortcuts are disabled.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "Position — ${config.positionPercent}%",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Slider(
+                        value = config.positionPercent.toFloat(),
+                        onValueChange = { update(config.copy(positionPercent = it.toInt())) },
+                        valueRange = 0f..100f
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "Length — ${config.lengthDp} dp",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Slider(
+                        value = config.lengthDp.toFloat(),
+                        onValueChange = { update(config.copy(lengthDp = it.toInt())) },
+                        valueRange = 60f..480f
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "Thickness — ${config.thicknessDp} dp",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Slider(
+                        value = config.thicknessDp.toFloat(),
+                        onValueChange = { update(config.copy(thicknessDp = it.toInt())) },
+                        valueRange = 6f..48f
+                    )
+                }
+            }
+
+            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column {
+                    Text("Gestures", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "Reusable glyphs — apply one to any shortcut; the same " +
+                            "glyph can do different things per context.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.outline
+                    )
+                }
+                Button(onClick = { creating = true }) { Text("New gesture") }
+            }
+
+            if (gestures.isEmpty()) {
+                Text(
+                    "No gestures yet.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.outline,
+                    modifier = Modifier.padding(top = 16.dp)
+                )
+            } else {
+                LazyColumn(modifier = Modifier.weight(1f).padding(top = 8.dp)) {
+                    items(gestures, key = { it.id }) { g ->
+                        val uses = bindings.count { it.gestureId == g.id }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { editing = g }
+                                .padding(vertical = 8.dp)
+                        ) {
+                            GestureThumbnail(g.stroke, size = 40.dp)
+                            Spacer(modifier = Modifier.width(16.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(g.name, style = MaterialTheme.typography.bodyLarge)
+                                Text(
+                                    if (uses == 1) "Used by 1 shortcut"
+                                    else "Used by $uses shortcuts",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.outline
+                                )
+                            }
+                            IconButton(onClick = { scope.launch { repo.deleteGesture(g.id) } }) {
+                                Icon(Icons.Filled.Close, contentDescription = "Delete gesture")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (creating) {
+            GestureEditorDialog(
+                repo = repo,
+                title = "New gesture",
+                initialName = "",
+                initialStroke = null,
+                onSave = { name, stroke ->
+                    creating = false
+                    scope.launch { repo.addGesture(name, stroke) }
+                },
+                onCancel = { creating = false }
+            )
+        }
+
+        editing?.let { g ->
+            GestureEditorDialog(
+                repo = repo,
+                title = "Edit gesture",
+                initialName = g.name,
+                initialStroke = g.stroke,
+                onSave = { name, stroke ->
+                    editing = null
+                    scope.launch { repo.updateGesture(g.id, name, stroke) }
+                },
+                onCancel = { editing = null }
+            )
+        }
+    }
+}

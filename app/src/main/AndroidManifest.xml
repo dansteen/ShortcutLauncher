@@ -132,6 +132,12 @@
             android:exported="false"
             android:label="@string/keyboard_shortcuts"/>
 
+        <!-- Gesture-area config + gesture library. -->
+        <activity
+            android:name="blue.steen.categoryshortcutlauncher.ui.settings.GestureAreaActivity"
+            android:exported="false"
+            android:label="@string/app_name"/>
+
         <!-- Quick console: translucent overlay for launching apps, math,
              unit conversions, and timezones. Own task + excluded from
              recents so key-combo invocations over other apps stay clean. -->

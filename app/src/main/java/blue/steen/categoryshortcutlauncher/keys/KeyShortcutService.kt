@@ -415,6 +415,17 @@ class KeyShortcutService : AccessibilityService() {
         val density = resources.displayMetrics.density
         // Too short to be a deliberate glyph — likely an accidental brush.
         if (GestureGlyphs.pathLength(stroke) < 48 * density) return
+        // A gesture editor is recording: hand the stroke to it instead of
+        // matching, so templates are captured with runtime geometry.
+        val repo = KeyShortcutRepository.get(this)
+        if (repo.gestureCaptureActive) {
+            val normalized = GestureGlyphs.normalize(stroke)
+            if (normalized.isNotEmpty()) {
+                repo.offerCapturedStroke(GestureGlyphs.serialize(normalized))
+                flashLabel("Recorded")
+            }
+            return
+        }
         val ranked = GestureGlyphs.rank(stroke, gestureShortcuts, matchMirrored)
         val best = ranked.firstOrNull()
         if (best == null || best.score < GestureGlyphs.MATCH_THRESHOLD) {

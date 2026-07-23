@@ -92,7 +92,6 @@ class SettingsActivity : ComponentActivity() {
             onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
         }
         val keysEnabled = remember(tick) { serviceEnabled() }
-        var gestureAreaDialog by remember { mutableStateOf(false) }
 
         val version = remember {
             try {
@@ -136,9 +135,9 @@ class SettingsActivity : ComponentActivity() {
             SettingsRow(
                 icon = Icons.Filled.Gesture,
                 title = "Gesture area",
-                subtitle = "Edges, position, and size of the draw handles"
+                subtitle = "Draw handles and the gesture library"
             ) {
-                gestureAreaDialog = true
+                startActivity(Intent(this@SettingsActivity, GestureAreaActivity::class.java))
             }
 
             SettingsRow(
@@ -191,128 +190,6 @@ class SettingsActivity : ComponentActivity() {
             }
         }
 
-        if (gestureAreaDialog) {
-            GestureAreaDialog(onDone = { gestureAreaDialog = false })
-        }
-    }
-
-    /**
-     * Edits the gesture-handle placement. Changes apply live (the
-     * accessibility service re-places the handles as you drag), so the
-     * effect is visible immediately at the screen edges.
-     */
-    @Composable
-    private fun GestureAreaDialog(onDone: () -> Unit) {
-        val repo = remember { KeyShortcutRepository.get(this) }
-        var config by remember { mutableStateOf(repo.gestureArea.value) }
-
-        fun update(new: KeyShortcutRepository.GestureAreaConfig) {
-            config = new
-            repo.setGestureArea(new)
-        }
-
-        AlertDialog(
-            onDismissRequest = onDone,
-            title = { Text("Gesture area") },
-            text = {
-                Column {
-                    Text(
-                        "Drags starting on an edge handle draw a gesture. " +
-                            "Changes apply immediately — watch the screen edges.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.outline,
-                        modifier = Modifier.padding(bottom = 8.dp)
-                    )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Right edge", modifier = Modifier.weight(1f))
-                        Switch(
-                            checked = config.rightEdge,
-                            onCheckedChange = { update(config.copy(rightEdge = it)) }
-                        )
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Left edge", modifier = Modifier.weight(1f))
-                        Switch(
-                            checked = config.leftEdge,
-                            onCheckedChange = { update(config.copy(leftEdge = it)) }
-                        )
-                    }
-                    if (!config.leftEdge && !config.rightEdge) {
-                        Text(
-                            "Both edges off — gesture shortcuts are disabled.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error
-                        )
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Match mirrored gestures")
-                            Text(
-                                "A glyph also fires drawn flipped left-to-right",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.outline
-                            )
-                        }
-                        Switch(
-                            checked = config.matchMirrored,
-                            onCheckedChange = { update(config.copy(matchMirrored = it)) }
-                        )
-                    }
-                    Text(
-                        "Vertical position — ${config.positionPercent}%",
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.padding(top = 12.dp)
-                    )
-                    Slider(
-                        value = config.positionPercent.toFloat(),
-                        onValueChange = { update(config.copy(positionPercent = it.toInt())) },
-                        valueRange = 0f..100f
-                    )
-                    Text(
-                        "Length — ${config.lengthDp} dp",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    Slider(
-                        value = config.lengthDp.toFloat(),
-                        onValueChange = { update(config.copy(lengthDp = it.toInt())) },
-                        valueRange = 60f..480f
-                    )
-                    Text(
-                        "Thickness — ${config.thicknessDp} dp",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    Slider(
-                        value = config.thicknessDp.toFloat(),
-                        onValueChange = { update(config.copy(thicknessDp = it.toInt())) },
-                        valueRange = 6f..48f
-                    )
-                }
-            },
-            confirmButton = { TextButton(onClick = onDone) { Text("Done") } },
-            dismissButton = {
-                TextButton(onClick = {
-                    update(
-                        KeyShortcutRepository.GestureAreaConfig(
-                            leftEdge = false,
-                            rightEdge = true,
-                            positionPercent = 50,
-                            lengthDp = 140,
-                            thicknessDp = 10,
-                            matchMirrored = true
-                        )
-                    )
-                }) { Text("Reset") }
-            }
-        )
     }
 
     @Composable
