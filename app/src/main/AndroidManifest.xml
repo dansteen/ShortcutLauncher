@@ -50,10 +50,15 @@
         </activity>
 
         <!-- The app icon in app drawers opens the settings hub, not the
-             homescreen (which is reached by being the default HOME). -->
+             homescreen (which is reached by being the default HOME).
+             Own task + singleTask: without these it stacks inside the HOME
+             activity's task, and once buried there a fresh icon tap can't
+             bring it back to the foreground. -->
         <activity
             android:name="blue.steen.categoryshortcutlauncher.ui.settings.SettingsActivity"
             android:exported="true"
+            android:launchMode="singleTask"
+            android:taskAffinity="blue.steen.categoryshortcutlauncher.settings"
             android:label="@string/app_name">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
