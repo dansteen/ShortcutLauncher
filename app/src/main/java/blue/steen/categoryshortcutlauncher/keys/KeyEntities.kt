@@ -44,24 +44,26 @@ object KeyActionType {
 }
 
 /**
- * A global (contextId == null) or per-context key binding. Parameter use by
- * action type: LAUNCH -> targetPackage/targetClass; CONTEXT ->
- * targetContextId; APP_SHORTCUT -> targetPackage + argument (shortcut id);
- * TASKER -> argument (task name); OPEN_URL -> argument (url); the rest are
- * parameterless.
+ * A global (contextId == null) or per-context shortcut: an action plus at
+ * least one trigger — a key combo (keyCode/metaMask) and/or a drawn gesture
+ * glyph (normalized stroke, see [GestureGlyphs]). Parameter use by action
+ * type: LAUNCH -> targetPackage/targetClass; CONTEXT -> targetContextId;
+ * APP_SHORTCUT -> targetPackage + argument (shortcut id); TASKER -> argument
+ * (task name); OPEN_URL -> argument (url); the rest are parameterless.
  */
 @Entity(tableName = "key_bindings")
 data class KeyBindingEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val contextId: Long?,
-    val keyCode: Int,
-    val metaMask: Int,
+    val keyCode: Int?,
+    val metaMask: Int?,
     val actionType: String,
     val targetPackage: String?,
     val targetClass: String?,
     val targetContextId: Long?,
     val label: String,
-    val argument: String? = null
+    val argument: String? = null,
+    val gesture: String? = null
 )
 
 @Dao

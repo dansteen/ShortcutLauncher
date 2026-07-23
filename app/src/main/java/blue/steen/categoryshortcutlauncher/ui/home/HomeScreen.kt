@@ -239,7 +239,7 @@ private fun TopBar(
                         onClick = { menuOpen = false; menuActions.onSetWallpaper() }
                     )
                     DropdownMenuItem(
-                        text = { Text("Keyboard shortcuts") },
+                        text = { Text("Shortcuts") },
                         onClick = { menuOpen = false; menuActions.onKeyboardShortcuts() }
                     )
                     DropdownMenuItem(

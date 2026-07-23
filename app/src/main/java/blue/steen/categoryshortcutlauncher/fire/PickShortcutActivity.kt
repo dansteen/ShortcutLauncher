@@ -124,7 +124,7 @@ class PickShortcutActivity : ComponentActivity() {
     private fun loadGroups(): Pair<List<AppGroup>, String?> {
         if (!launcherApps.hasShortcutHostPermission()) {
             return emptyList<AppGroup>() to
-                "Shortcuts can only be listed while Keyboard Launcher is the default launcher."
+                "Shortcuts can only be listed while Direct Launcher is the default launcher."
         }
         // Query per package rather than globally: global queries can omit
         // some apps' manifest (static) shortcuts, so walk every launchable

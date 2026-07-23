@@ -2,10 +2,15 @@ package blue.steen.categoryshortcutlauncher.keys
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
+import android.annotation.SuppressLint
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.LauncherApps
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.media.AudioManager
 import android.net.Uri
@@ -14,6 +19,7 @@ import android.os.Bundle
 import android.os.Process
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
@@ -37,9 +43,12 @@ class KeyShortcutService : AccessibilityService() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var bindings: Map<Pair<Int, Int>, KeyBindingEntity> = emptyMap()
+    private var gestureShortcuts: List<KeyBindingEntity> = emptyList()
     private var contextsById: Map<Long, KeyContextEntity> = emptyMap()
     private val consumedDowns = mutableSetOf<Int>()
     private var flashView: View? = null
+    private var gestureStrip: View? = null
+    private var gestureCanvas: GestureTrailView? = null
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -58,6 +67,10 @@ class KeyShortcutService : AccessibilityService() {
         scope.launch {
             repo.keyFilterBypass.collect { count -> setKeyFiltering(enabled = count == 0) }
         }
+        scope.launch {
+            repo.effectiveGestures.collect { gestureShortcuts = it }
+        }
+        addGestureStrip()
     }
 
     /**
@@ -281,6 +294,189 @@ class KeyShortcutService : AccessibilityService() {
         }
     }
 
+    // ------------------------------------------------------------- gestures
+
+    /**
+     * A thin always-on handle at the right screen edge. A drag starting on
+     * it becomes a glyph: this window received the DOWN so it owns the
+     * pointer stream for the whole stroke (raw coordinates roam the full
+     * screen), while a full-screen non-touchable overlay draws the trail.
+     */
+    @SuppressLint("ClickableViewAccessibility")
+    private fun addGestureStrip() {
+        if (gestureStrip != null) return
+        val windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        val density = resources.displayMetrics.density
+        val strip = View(this).apply {
+            background = GradientDrawable().apply {
+                setColor(0x30808080)
+                cornerRadius = 8 * density
+            }
+        }
+        val stroke = mutableListOf<GestureGlyphs.Point>()
+        strip.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    stroke.clear()
+                    stroke.add(GestureGlyphs.Point(event.rawX, event.rawY))
+                    showGestureCanvas()
+                    gestureCanvas?.begin(event.rawX, event.rawY)
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    stroke.add(GestureGlyphs.Point(event.rawX, event.rawY))
+                    gestureCanvas?.extend(event.rawX, event.rawY)
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    hideGestureCanvas()
+                    if (event.actionMasked == MotionEvent.ACTION_UP) {
+                        recognizeStroke(stroke.toList())
+                    }
+                    stroke.clear()
+                    true
+                }
+                else -> false
+            }
+        }
+        val params = WindowManager.LayoutParams(
+            (10 * density).toInt(),
+            (140 * density).toInt(),
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+        }
+        try {
+            windowManager.addView(strip, params)
+        } catch (e: Exception) {
+            return
+        }
+        // Keep the system's own edge-back gesture out of the strip.
+        strip.post {
+            strip.systemGestureExclusionRects =
+                listOf(Rect(0, 0, strip.width, strip.height))
+        }
+        gestureStrip = strip
+    }
+
+    private fun showGestureCanvas() {
+        if (gestureCanvas != null) return
+        val windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        val view = GestureTrailView()
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+            PixelFormat.TRANSLUCENT
+        )
+        try {
+            windowManager.addView(view, params)
+            gestureCanvas = view
+        } catch (e: Exception) {
+            // Trail is cosmetic; recognition still works without it.
+        }
+    }
+
+    private fun hideGestureCanvas() {
+        gestureCanvas?.let {
+            runCatching {
+                (getSystemService(WINDOW_SERVICE) as WindowManager).removeView(it)
+            }
+        }
+        gestureCanvas = null
+    }
+
+    private fun recognizeStroke(stroke: List<GestureGlyphs.Point>) {
+        val density = resources.displayMetrics.density
+        // Too short to be a deliberate glyph — likely an accidental brush.
+        if (GestureGlyphs.pathLength(stroke) < 48 * density) return
+        val ranked = GestureGlyphs.rank(stroke, gestureShortcuts)
+        val best = ranked.firstOrNull()
+        if (best == null || best.score < GestureGlyphs.MATCH_THRESHOLD) {
+            flashLabel("?")
+            return
+        }
+        val runnerUp = ranked.firstOrNull { it.binding.id != best.binding.id }
+        if (runnerUp != null &&
+            runnerUp.score >= GestureGlyphs.MATCH_THRESHOLD &&
+            best.score - runnerUp.score < GestureGlyphs.MATCH_MARGIN
+        ) {
+            flashLabel("?")
+            return
+        }
+        flashLabel(best.binding.label)
+        runAction(best.binding)
+    }
+
+    /** Trail rendering for an in-progress gesture. */
+    private inner class GestureTrailView : View(this@KeyShortcutService) {
+        private val path = Path()
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 5 * resources.displayMetrics.density
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+            color = 0xCCFFFFFF.toInt()
+            setShadowLayer(4 * resources.displayMetrics.density, 0f, 0f, 0x80000000.toInt())
+        }
+
+        fun begin(x: Float, y: Float) {
+            path.moveTo(x, y)
+            invalidate()
+        }
+
+        fun extend(x: Float, y: Float) {
+            path.lineTo(x, y)
+            invalidate()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            canvas.drawColor(0x22000000)
+            canvas.drawPath(path, paint)
+        }
+    }
+
+    /** Brief centered pill naming what a gesture matched (or "?"). */
+    private fun flashLabel(text: String) {
+        val windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        val density = resources.displayMetrics.density
+        val view = TextView(this).apply {
+            this.text = text
+            textSize = 20f
+            setTextColor(0xFFFFFFFF.toInt())
+            val padH = (16 * density).toInt()
+            val padV = (8 * density).toInt()
+            setPadding(padH, padV, padH, padV)
+            background = GradientDrawable().apply {
+                setColor(0xCC202020.toInt())
+                cornerRadius = 14 * density
+            }
+        }
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.CENTER
+        }
+        try {
+            windowManager.addView(view, params)
+        } catch (e: Exception) {
+            return
+        }
+        scope.launch {
+            delay(500)
+            runCatching { windowManager.removeView(view) }
+        }
+    }
+
     private fun focusedInput(): AccessibilityNodeInfo? =
         rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
 
@@ -302,10 +498,12 @@ class KeyShortcutService : AccessibilityService() {
     override fun onInterrupt() = Unit
 
     override fun onDestroy() {
-        flashView?.let {
-            runCatching { (getSystemService(WINDOW_SERVICE) as WindowManager).removeView(it) }
-        }
+        val windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        flashView?.let { runCatching { windowManager.removeView(it) } }
         flashView = null
+        hideGestureCanvas()
+        gestureStrip?.let { runCatching { windowManager.removeView(it) } }
+        gestureStrip = null
         scope.cancel()
         super.onDestroy()
     }

@@ -12,7 +12,7 @@ import blue.steen.categoryshortcutlauncher.keys.KeyDao
 
 @Database(
     entities = [RegionEntity::class, ItemEntity::class, KeyContextEntity::class, KeyBindingEntity::class],
-    version = 6,
+    version = 7,
     exportSchema = false
 )
 abstract class LauncherDatabase : RoomDatabase() {
@@ -46,6 +46,29 @@ abstract class LauncherDatabase : RoomDatabase() {
             }
         }
 
+        // Shortcuts gain a gesture trigger and the key combo becomes
+        // optional; nullability changes need a table rebuild.
+        private val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE `key_bindings_new` " +
+                        "(`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `contextId` INTEGER, " +
+                        "`keyCode` INTEGER, `metaMask` INTEGER, " +
+                        "`actionType` TEXT NOT NULL, `targetPackage` TEXT, `targetClass` TEXT, " +
+                        "`targetContextId` INTEGER, `label` TEXT NOT NULL, `argument` TEXT, " +
+                        "`gesture` TEXT)"
+                )
+                db.execSQL(
+                    "INSERT INTO key_bindings_new (id, contextId, keyCode, metaMask, actionType, " +
+                        "targetPackage, targetClass, targetContextId, label, argument) " +
+                        "SELECT id, contextId, keyCode, metaMask, actionType, targetPackage, " +
+                        "targetClass, targetContextId, label, argument FROM key_bindings"
+                )
+                db.execSQL("DROP TABLE key_bindings")
+                db.execSQL("ALTER TABLE key_bindings_new RENAME TO key_bindings")
+            }
+        }
+
         private val MIGRATION_3_4 = object : Migration(3, 4) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL(
@@ -71,7 +94,10 @@ abstract class LauncherDatabase : RoomDatabase() {
                     context.applicationContext,
                     LauncherDatabase::class.java,
                     "launcher.db"
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                ).addMigrations(
+                    MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4,
+                    MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7
+                )
                     .build().also { instance = it }
             }
     }

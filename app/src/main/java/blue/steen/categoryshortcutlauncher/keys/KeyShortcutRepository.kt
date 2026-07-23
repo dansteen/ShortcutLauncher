@@ -31,11 +31,23 @@ class KeyShortcutRepository private constructor(context: Context) {
     val effectiveBindings: Flow<Map<Pair<Int, Int>, KeyBindingEntity>> =
         combine(dao.observeBindings(), _activeContextId) { bindings, active ->
             val resolved = HashMap<Pair<Int, Int>, KeyBindingEntity>()
-            bindings.filter { it.contextId == null }
-                .forEach { resolved[it.keyCode to it.metaMask] = it }
-            bindings.filter { it.contextId != null && it.contextId == active }
-                .forEach { resolved[it.keyCode to it.metaMask] = it }
+            bindings.filter { it.contextId == null && it.keyCode != null }
+                .forEach { resolved[it.keyCode!! to (it.metaMask ?: 0)] = it }
+            bindings.filter { it.contextId != null && it.contextId == active && it.keyCode != null }
+                .forEach { resolved[it.keyCode!! to (it.metaMask ?: 0)] = it }
             resolved
+        }
+
+    /**
+     * Shortcuts with a gesture trigger that are in scope right now: global
+     * ones plus the active context's. Context-scoped candidates sort first
+     * so near-tie matches prefer the active context.
+     */
+    val effectiveGestures: Flow<List<KeyBindingEntity>> =
+        combine(dao.observeBindings(), _activeContextId) { bindings, active ->
+            bindings.filter {
+                it.gesture != null && (it.contextId == null || it.contextId == active)
+            }.sortedBy { it.contextId == null }
         }
 
     /**

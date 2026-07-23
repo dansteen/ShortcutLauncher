@@ -48,7 +48,7 @@ import blue.steen.categoryshortcutlauncher.ui.SettingsTheme
 import com.agnostic.apollo.taskerlaunchershortcut.utils.LauncherUtils
 
 /**
- * The app-drawer face of Keyboard Launcher: tapping the app icon (here or in
+ * The app-drawer face of Direct Launcher: tapping the app icon (here or in
  * any other launcher) opens this settings hub instead of the homescreen.
  */
 class SettingsActivity : ComponentActivity() {
@@ -101,7 +101,7 @@ class SettingsActivity : ComponentActivity() {
                 .verticalScroll(rememberScrollState())
                 .padding(16.dp)
         ) {
-            Text("Keyboard Launcher", style = MaterialTheme.typography.titleLarge)
+            Text("Direct Launcher", style = MaterialTheme.typography.titleLarge)
             Text(
                 "Settings",
                 style = MaterialTheme.typography.bodyMedium,
@@ -111,8 +111,8 @@ class SettingsActivity : ComponentActivity() {
 
             SettingsRow(
                 icon = Icons.Filled.Keyboard,
-                title = "Keyboard shortcuts",
-                subtitle = "Key combos, contexts, and bound actions"
+                title = "Shortcuts",
+                subtitle = "Key combos, drawn gestures, contexts, and actions"
             ) {
                 startActivity(Intent(this@SettingsActivity, KeyboardShortcutsActivity::class.java))
             }

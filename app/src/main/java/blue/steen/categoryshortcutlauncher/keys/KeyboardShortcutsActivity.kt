@@ -71,11 +71,21 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.LocalTextStyle
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.AppShortcut
 import androidx.compose.material.icons.filled.Assistant
@@ -248,7 +258,7 @@ class KeyboardShortcutsActivity : ComponentActivity() {
         var confirmDeleteContext by remember { mutableStateOf<KeyContextEntity?>(null) }
 
         Column(modifier = Modifier.fillMaxSize().statusBarsPadding().padding(16.dp)) {
-            Text("Keyboard shortcuts", style = MaterialTheme.typography.titleLarge)
+            Text("Shortcuts", style = MaterialTheme.typography.titleLarge)
 
             if (!enabled) {
                 Row(
@@ -312,7 +322,7 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    "Bindings" + (selectedContext?.let { id ->
+                    "Shortcuts" + (selectedContext?.let { id ->
                         contexts.firstOrNull { it.id == id }?.let { " in ${it.name}" } ?: ""
                     } ?: " (global)"),
                     style = MaterialTheme.typography.titleMedium
@@ -326,7 +336,7 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                     } else if (activeId != null) {
                         TextButton(onClick = { repo.activateContext(null) }) { Text("Deactivate") }
                     }
-                    Button(onClick = { onAdd(selectedContext) }) { Text("Add binding") }
+                    Button(onClick = { onAdd(selectedContext) }) { Text("Add shortcut") }
                 }
             }
 
@@ -341,11 +351,21 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                             .padding(vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            KeyShortcutRepository.comboLabel(binding.keyCode, binding.metaMask),
-                            style = MaterialTheme.typography.bodyLarge,
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.weight(0.4f)
-                        )
+                        ) {
+                            binding.gesture?.let {
+                                GestureThumbnail(it, size = 26.dp)
+                                Spacer(modifier = Modifier.width(8.dp))
+                            }
+                            Text(
+                                binding.keyCode?.let {
+                                    KeyShortcutRepository.comboLabel(it, binding.metaMask ?: 0)
+                                } ?: if (binding.gesture != null) "Gesture" else "No trigger",
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                        }
                         Text(
                             (if (binding.actionType == KeyActionType.CONTEXT) "Activate " else "") + binding.label,
                             style = MaterialTheme.typography.bodyMedium,
@@ -467,7 +487,11 @@ class KeyboardShortcutsActivity : ComponentActivity() {
         val contexts by repo.observeContexts().collectAsState(emptyList())
         val existing = target.existing
 
-        var combo by remember { mutableStateOf(existing?.let { it.keyCode to it.metaMask }) }
+        var combo by remember {
+            mutableStateOf(existing?.keyCode?.let { it to (existing.metaMask ?: 0) })
+        }
+        var gesture by remember { mutableStateOf(existing?.gesture) }
+        var recordingGesture by remember { mutableStateOf(false) }
         var actionType by remember { mutableStateOf(existing?.actionType ?: "") }
         var selectedApp by remember {
             mutableStateOf(
@@ -562,7 +586,7 @@ class KeyboardShortcutsActivity : ComponentActivity() {
             else -> null
         }
 
-        val canSave = combo != null && actionType.isNotEmpty() &&
+        val canSave = (combo != null || gesture != null) && actionType.isNotEmpty() &&
             (allActionDefs.first { it.type == actionType }.needsConfig.not() ||
                 configuredSubtitle(actionType) != null)
 
@@ -572,14 +596,14 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                 }
                 Text(
-                    if (existing == null) "Add binding" else "Edit binding",
+                    if (existing == null) "Add shortcut" else "Edit shortcut",
                     style = MaterialTheme.typography.titleLarge
                 )
                 Spacer(modifier = Modifier.weight(1f))
                 Button(
                     enabled = canSave,
                     onClick = {
-                        val key = combo ?: return@Button
+                        val key = combo
                         val app = selectedApp
                         val shortcut = selectedShortcut
                         val ctx = selectedContextId
@@ -589,8 +613,9 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                                 KeyBindingEntity(
                                     id = existing?.id ?: 0,
                                     contextId = editorContextId,
-                                    keyCode = key.first,
-                                    metaMask = key.second,
+                                    keyCode = key?.first,
+                                    metaMask = key?.second,
+                                    gesture = gesture,
                                     actionType = actionType,
                                     targetPackage = when (actionType) {
                                         KeyActionType.LAUNCH -> app?.pkg
@@ -622,19 +647,60 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                 ) { Text("Save") }
             }
 
+            // Triggers: a shortcut fires from a key combo, a drawn gesture
+            // (from the edge handle, in any app), or both.
+            Text(
+                "Triggers",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(top = 8.dp)
+            )
             Row(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    combo?.let { "Combo: " + KeyShortcutRepository.comboLabel(it.first, it.second) }
-                        ?: "No key combo set",
+                    combo?.let { "Keys: " + KeyShortcutRepository.comboLabel(it.first, it.second) }
+                        ?: "No key combo",
                     style = MaterialTheme.typography.titleMedium,
                     color = if (combo == null) MaterialTheme.colorScheme.outline
                     else MaterialTheme.colorScheme.primary,
                     modifier = Modifier.weight(1f)
                 )
+                if (combo != null) {
+                    TextButton(onClick = { combo = null }) { Text("Clear") }
+                }
                 OutlinedButton(onClick = { detecting = true }) { Text("Detect keys") }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    val currentGesture = gesture
+                    if (currentGesture != null) {
+                        GestureThumbnail(currentGesture, size = 32.dp)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            "Gesture set",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    } else {
+                        Text(
+                            "No gesture — draw from the right-edge handle to fire",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.outline
+                        )
+                    }
+                }
+                if (gesture != null) {
+                    TextButton(onClick = { gesture = null }) { Text("Clear") }
+                }
+                OutlinedButton(onClick = { recordingGesture = true }) { Text("Record gesture") }
             }
 
             // Where the binding lives: global or inside a context.
@@ -744,6 +810,16 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                     detecting = false
                 },
                 onCancel = { detecting = false }
+            )
+        }
+
+        if (recordingGesture) {
+            RecordGestureDialog(
+                onRecorded = { recorded ->
+                    gesture = recorded
+                    recordingGesture = false
+                },
+                onCancel = { recordingGesture = false }
             )
         }
 
@@ -1120,6 +1196,113 @@ class KeyboardShortcutsActivity : ComponentActivity() {
             confirmButton = {},
             dismissButton = { TextButton(onClick = onCancel) { Text("Cancel") } }
         )
+    }
+
+    /** Draw a glyph once; it is stored normalized for the $1-style matcher. */
+    @Composable
+    private fun RecordGestureDialog(onRecorded: (String) -> Unit, onCancel: () -> Unit) {
+        val points = remember { mutableStateListOf<Offset>() }
+        var done by remember { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = onCancel,
+            title = { Text("Record gesture") },
+            text = {
+                Column {
+                    Text(
+                        "Draw the glyph in one stroke. Distinct shapes (letters, " +
+                            "loops, angles) match most reliably.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.outline,
+                        modifier = Modifier.padding(bottom = 8.dp)
+                    )
+                    val strokeColor = MaterialTheme.colorScheme.primary
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(320.dp)
+                            .background(
+                                MaterialTheme.colorScheme.surfaceVariant,
+                                RoundedCornerShape(16.dp)
+                            )
+                            .pointerInput(Unit) {
+                                detectDragGestures(
+                                    onDragStart = { start ->
+                                        points.clear()
+                                        done = false
+                                        points.add(start)
+                                    },
+                                    onDrag = { change, _ -> points.add(change.position) },
+                                    onDragEnd = { done = true }
+                                )
+                            }
+                    ) {
+                        if (points.size > 1) {
+                            val path = Path().apply {
+                                moveTo(points[0].x, points[0].y)
+                                for (i in 1 until points.size) lineTo(points[i].x, points[i].y)
+                            }
+                            drawPath(
+                                path,
+                                color = strokeColor,
+                                style = Stroke(
+                                    width = 10f,
+                                    cap = StrokeCap.Round,
+                                    join = StrokeJoin.Round
+                                )
+                            )
+                        }
+                    }
+                    if (points.isNotEmpty()) {
+                        TextButton(onClick = { points.clear(); done = false }) { Text("Clear") }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = done && points.size >= 8,
+                    onClick = {
+                        val normalized = GestureGlyphs.normalize(
+                            points.map { GestureGlyphs.Point(it.x, it.y) }
+                        )
+                        if (normalized.isNotEmpty()) {
+                            onRecorded(GestureGlyphs.serialize(normalized))
+                        } else {
+                            onCancel()
+                        }
+                    }
+                ) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = onCancel) { Text("Cancel") } }
+        )
+    }
+
+    /** Tiny polyline preview of a stored (normalized) gesture. */
+    @Composable
+    private fun GestureThumbnail(gesture: String, size: Dp) {
+        val points = remember(gesture) { GestureGlyphs.deserialize(gesture) }
+        if (points.size < 2) return
+        val color = MaterialTheme.colorScheme.primary
+        Canvas(modifier = Modifier.size(size)) {
+            val minX = points.minOf { it.x }
+            val maxX = points.maxOf { it.x }
+            val minY = points.minOf { it.y }
+            val maxY = points.maxOf { it.y }
+            val span = maxOf(maxX - minX, maxY - minY, 1f)
+            val scale = (this.size.minDimension * 0.9f) / span
+            val offsetX = (this.size.width - (maxX - minX) * scale) / 2f
+            val offsetY = (this.size.height - (maxY - minY) * scale) / 2f
+            val path = Path()
+            points.forEachIndexed { i, p ->
+                val x = (p.x - minX) * scale + offsetX
+                val y = (p.y - minY) * scale + offsetY
+                if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+            }
+            drawPath(
+                path,
+                color = color,
+                style = Stroke(width = 3f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+            )
+        }
     }
 
     @Composable
