@@ -132,4 +132,8 @@ interface KeyDao {
     /** Detaches a deleted gesture from any shortcuts that used it. */
     @Query("UPDATE key_bindings SET gestureId = NULL WHERE gestureId = :id")
     suspend fun clearGestureReferences(id: Long)
+
+    /** Attaches (or with null, detaches) a gesture on one shortcut. */
+    @Query("UPDATE key_bindings SET gestureId = :gestureId WHERE id = :bindingId")
+    suspend fun setBindingGesture(bindingId: Long, gestureId: Long?)
 }

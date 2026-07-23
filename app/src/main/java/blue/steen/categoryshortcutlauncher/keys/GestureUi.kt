@@ -18,9 +18,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -86,13 +89,17 @@ fun GestureEditorDialog(
     title: String,
     initialName: String,
     initialStroke: String?,
-    onSave: (String, String) -> Unit,
+    /** Shortcut + context-name pairs for the attach section; null hides it. */
+    shortcuts: List<Pair<KeyBindingEntity, String?>>? = null,
+    initiallyAttached: Set<Long> = emptySet(),
+    onSave: (String, String, Set<Long>) -> Unit,
     onCancel: () -> Unit
 ) {
     var name by remember { mutableStateOf(initialName) }
     var stroke by remember { mutableStateOf(initialStroke) }
     var testing by remember { mutableStateOf(false) }
     var testScore by remember { mutableStateOf<Float?>(null) }
+    var attached by remember { mutableStateOf(initiallyAttached) }
 
     DisposableEffect(Unit) {
         repo.setGestureCapture(true)
@@ -148,16 +155,15 @@ fun GestureEditorDialog(
                         label = { Text("Name") },
                         modifier = Modifier.fillMaxWidth()
                     )
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    SingleChoiceSegmentedButtonRow(
                         modifier = Modifier.padding(top = 10.dp)
                     ) {
-                        FilterChip(
+                        SegmentedButton(
                             selected = !testing,
                             onClick = { testing = false },
-                            label = { Text("Draw") }
-                        )
-                        FilterChip(
+                            shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2)
+                        ) { Text("Draw") }
+                        SegmentedButton(
                             selected = testing,
                             onClick = {
                                 if (stroke != null) {
@@ -166,8 +172,8 @@ fun GestureEditorDialog(
                                 }
                             },
                             enabled = stroke != null,
-                            label = { Text("Test") }
-                        )
+                            shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2)
+                        ) { Text("Test") }
                     }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -214,6 +220,55 @@ fun GestureEditorDialog(
                             }
                         }
                     }
+                    if (shortcuts != null) {
+                        Text(
+                            "Applied to shortcuts",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(top = 12.dp, bottom = 2.dp)
+                        )
+                        if (shortcuts.isEmpty()) {
+                            Text(
+                                "No shortcuts exist yet.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.outline
+                            )
+                        } else {
+                            LazyColumn(modifier = Modifier.heightIn(max = 200.dp)) {
+                                items(shortcuts, key = { it.first.id }) { (binding, contextName) ->
+                                    val checked = binding.id in attached
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                attached = if (checked) {
+                                                    attached - binding.id
+                                                } else {
+                                                    attached + binding.id
+                                                }
+                                            }
+                                    ) {
+                                        Checkbox(
+                                            checked = checked,
+                                            onCheckedChange = { on ->
+                                                attached = if (on) {
+                                                    attached + binding.id
+                                                } else {
+                                                    attached - binding.id
+                                                }
+                                            }
+                                        )
+                                        Text(
+                                            binding.label +
+                                                (contextName?.let { " ($it)" } ?: ""),
+                                            style = MaterialTheme.typography.bodyMedium
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                     Row(
                         horizontalArrangement = Arrangement.End,
                         modifier = Modifier.fillMaxWidth().padding(top = 12.dp)
@@ -221,7 +276,7 @@ fun GestureEditorDialog(
                         TextButton(onClick = onCancel) { Text("Cancel") }
                         TextButton(
                             enabled = name.isNotBlank() && stroke != null,
-                            onClick = { stroke?.let { onSave(name.trim(), it) } }
+                            onClick = { stroke?.let { onSave(name.trim(), it, attached) } }
                         ) { Text("Save") }
                     }
                 }

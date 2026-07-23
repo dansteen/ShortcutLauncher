@@ -203,10 +203,15 @@ class KeyboardShortcutsActivity : ComponentActivity() {
             SettingsTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     var editor by remember { mutableStateOf<EditorTarget?>(null) }
+                    // Hoisted so leaving for the editor and coming back keeps
+                    // the same context selected on the list screen.
+                    var selectedContext by remember { mutableStateOf<Long?>(null) }
                     val target = editor
                     if (target == null) {
                         ListScreen(
                             repo = repo,
+                            selectedContext = selectedContext,
+                            onSelectContext = { selectedContext = it },
                             onAdd = { contextId -> editor = EditorTarget(contextId, null) },
                             onEdit = { binding -> editor = EditorTarget(binding.contextId, binding) }
                         )
@@ -243,6 +248,8 @@ class KeyboardShortcutsActivity : ComponentActivity() {
     @Composable
     private fun ListScreen(
         repo: KeyShortcutRepository,
+        selectedContext: Long?,
+        onSelectContext: (Long?) -> Unit,
         onAdd: (Long?) -> Unit,
         onEdit: (KeyBindingEntity) -> Unit
     ) {
@@ -254,7 +261,6 @@ class KeyboardShortcutsActivity : ComponentActivity() {
         val enabled = rememberServiceEnabled()
         val gestureStrokes = remember(gestures) { gestures.associate { it.id to it.stroke } }
 
-        var selectedContext by remember { mutableStateOf<Long?>(null) }
         var addContextDialog by remember { mutableStateOf(false) }
         var editContext by remember { mutableStateOf<KeyContextEntity?>(null) }
         var showContextInfo by remember { mutableStateOf(false) }
@@ -295,13 +301,13 @@ class KeyboardShortcutsActivity : ComponentActivity() {
             ) {
                 FilterChip(
                     selected = selectedContext == null,
-                    onClick = { selectedContext = null },
+                    onClick = { onSelectContext(null) },
                     label = { Text(if (activeId == null) "Global (active)" else "Global") }
                 )
                 contexts.forEach { context ->
                     FilterChip(
                         selected = selectedContext == context.id,
-                        onClick = { selectedContext = context.id },
+                        onClick = { onSelectContext(context.id) },
                         label = {
                             val name =
                                 if (activeId == context.id) "${context.name} (active)" else context.name
@@ -435,9 +441,9 @@ class KeyboardShortcutsActivity : ComponentActivity() {
             val activators = bindings.count { it.targetContextId == context.id }
             fun delete(migrate: Boolean) {
                 confirmDeleteContext = null
+                if (selectedContext == context.id) onSelectContext(null)
                 scope.launch {
                     repo.deleteContext(context.id, migrateBindingsToGlobal = migrate)
-                    if (selectedContext == context.id) selectedContext = null
                 }
             }
             val activatorNote =
@@ -604,7 +610,7 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                     if (existing == null) "Add shortcut" else "Edit shortcut",
                     style = MaterialTheme.typography.titleLarge
                 )
-                Spacer(modifier = Modifier.weight(1f))
+                Spacer(modifier = Modifier.width(20.dp))
                 Button(
                     enabled = canSave,
                     onClick = {
@@ -664,6 +670,8 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                 modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                OutlinedButton(onClick = { detecting = true }) { Text("Detect keys") }
+                Spacer(modifier = Modifier.width(12.dp))
                 Text(
                     combo?.let { "Keys: " + KeyShortcutRepository.comboLabel(it.first, it.second) }
                         ?: "No key combo",
@@ -675,12 +683,13 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                 if (combo != null) {
                     TextButton(onClick = { combo = null }) { Text("Clear") }
                 }
-                OutlinedButton(onClick = { detecting = true }) { Text("Detect keys") }
             }
             Row(
                 modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                OutlinedButton(onClick = { choosingGesture = true }) { Text("Choose gesture") }
+                Spacer(modifier = Modifier.width(12.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.weight(1f)
@@ -705,7 +714,6 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                 if (gestureId != null) {
                     TextButton(onClick = { gestureId = null }) { Text("Clear") }
                 }
-                OutlinedButton(onClick = { choosingGesture = true }) { Text("Choose gesture") }
             }
 
             // Where the binding lives: global or inside a context.
@@ -839,7 +847,7 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                 title = "New gesture",
                 initialName = "Gesture ${gestures.size + 1}",
                 initialStroke = null,
-                onSave = { name, stroke ->
+                onSave = { name, stroke, _ ->
                     creatingGesture = false
                     scope.launch { gestureId = repo.addGesture(name, stroke) }
                 },

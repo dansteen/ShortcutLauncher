@@ -74,6 +74,9 @@ class KeyShortcutRepository private constructor(context: Context) {
         dao.deleteGesture(id)
     }
 
+    suspend fun setShortcutGesture(bindingId: Long, gestureId: Long?) =
+        dao.setBindingGesture(bindingId, gestureId)
+
     /**
      * Shortcuts with a gesture trigger that are in scope right now (each
      * paired with its library stroke): global ones plus the active

@@ -36,6 +36,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import blue.steen.categoryshortcutlauncher.keys.GestureEditorDialog
 import blue.steen.categoryshortcutlauncher.keys.GestureEntity
@@ -69,6 +70,17 @@ class GestureAreaActivity : ComponentActivity() {
         val scope = rememberCoroutineScope()
         val gestures by repo.observeGestures().collectAsState(emptyList())
         val bindings by repo.observeBindings().collectAsState(emptyList())
+        val contexts by repo.observeContexts().collectAsState(emptyList())
+        val contextNames = remember(contexts) { contexts.associate { it.id to it.name } }
+        val shortcutChoices = remember(bindings, contextNames) {
+            bindings.sortedBy { it.label.lowercase() }
+                .map { it to it.contextId?.let { id -> contextNames[id] } }
+        }
+
+        fun shortcutLabel(binding: blue.steen.categoryshortcutlauncher.keys.KeyBindingEntity) =
+            binding.label + (binding.contextId?.let { id ->
+                contextNames[id]?.let { " ($it)" }
+            } ?: "")
         var config by remember { mutableStateOf(repo.gestureArea.value) }
         var creating by remember { mutableStateOf(false) }
         var editing by remember { mutableStateOf<GestureEntity?>(null) }
@@ -193,7 +205,6 @@ class GestureAreaActivity : ComponentActivity() {
             } else {
                 LazyColumn(modifier = Modifier.weight(1f).padding(top = 8.dp)) {
                     items(gestures, key = { it.id }) { g ->
-                        val uses = bindings.count { it.gestureId == g.id }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
@@ -205,11 +216,14 @@ class GestureAreaActivity : ComponentActivity() {
                             Spacer(modifier = Modifier.width(16.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(g.name, style = MaterialTheme.typography.bodyLarge)
+                                val users = bindings.filter { it.gestureId == g.id }
                                 Text(
-                                    if (uses == 1) "Used by 1 shortcut"
-                                    else "Used by $uses shortcuts",
+                                    if (users.isEmpty()) "Not applied to any shortcut"
+                                    else users.joinToString { shortcutLabel(it) },
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.outline
+                                    color = MaterialTheme.colorScheme.outline,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                             IconButton(onClick = { scope.launch { repo.deleteGesture(g.id) } }) {
@@ -221,15 +235,35 @@ class GestureAreaActivity : ComponentActivity() {
             }
         }
 
+        // Persist which shortcuts point at [gestureId]: attach the newly
+        // checked, detach the unchecked.
+        fun applyAttachments(gestureId: Long, attached: Set<Long>) {
+            scope.launch {
+                bindings.forEach { b ->
+                    val shouldAttach = b.id in attached
+                    if (shouldAttach && b.gestureId != gestureId) {
+                        repo.setShortcutGesture(b.id, gestureId)
+                    } else if (!shouldAttach && b.gestureId == gestureId) {
+                        repo.setShortcutGesture(b.id, null)
+                    }
+                }
+            }
+        }
+
         if (creating) {
             GestureEditorDialog(
                 repo = repo,
                 title = "New gesture",
                 initialName = "Gesture ${gestures.size + 1}",
                 initialStroke = null,
-                onSave = { name, stroke ->
+                shortcuts = shortcutChoices,
+                initiallyAttached = emptySet(),
+                onSave = { name, stroke, attached ->
                     creating = false
-                    scope.launch { repo.addGesture(name, stroke) }
+                    scope.launch {
+                        val id = repo.addGesture(name, stroke)
+                        applyAttachments(id, attached)
+                    }
                 },
                 onCancel = { creating = false }
             )
@@ -241,9 +275,15 @@ class GestureAreaActivity : ComponentActivity() {
                 title = "Edit gesture",
                 initialName = g.name,
                 initialStroke = g.stroke,
-                onSave = { name, stroke ->
+                shortcuts = shortcutChoices,
+                initiallyAttached = bindings.filter { it.gestureId == g.id }
+                    .map { it.id }.toSet(),
+                onSave = { name, stroke, attached ->
                     editing = null
-                    scope.launch { repo.updateGesture(g.id, name, stroke) }
+                    scope.launch {
+                        repo.updateGesture(g.id, name, stroke)
+                        applyAttachments(g.id, attached)
+                    }
                 },
                 onCancel = { editing = null }
             )
