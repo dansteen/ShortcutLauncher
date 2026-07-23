@@ -94,6 +94,22 @@ object GestureGlyphs {
         }.sortedByDescending { it.score }
     }
 
+    /**
+     * Score of one serialized (normalized) stroke against another — used by
+     * the editor's Test mode. Mirroring is applied to the sample, matching
+     * runtime behavior.
+     */
+    fun compareStrokes(sample: String, template: String, includeMirrored: Boolean): Float {
+        val a = deserialize(sample)
+        val b = deserialize(template)
+        if (a.size < 2 || b.size < 2) return 0f
+        var best = score(a, b)
+        if (includeMirrored) {
+            best = maxOf(best, score(a.map { Point(-it.x, it.y) }, b))
+        }
+        return best
+    }
+
     private fun score(a: List<Point>, b: List<Point>): Float {
         var best = Float.MAX_VALUE
         for (angle in TOLERATED_ANGLES) {

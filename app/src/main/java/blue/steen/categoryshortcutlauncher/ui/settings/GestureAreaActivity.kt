@@ -225,7 +225,7 @@ class GestureAreaActivity : ComponentActivity() {
             GestureEditorDialog(
                 repo = repo,
                 title = "New gesture",
-                initialName = "",
+                initialName = "Gesture ${gestures.size + 1}",
                 initialStroke = null,
                 onSave = { name, stroke ->
                     creating = false

@@ -421,8 +421,8 @@ class KeyShortcutService : AccessibilityService() {
         if (repo.gestureCaptureActive) {
             val normalized = GestureGlyphs.normalize(stroke)
             if (normalized.isNotEmpty()) {
+                // The editor dialog previews the result — no flash here.
                 repo.offerCapturedStroke(GestureGlyphs.serialize(normalized))
-                flashLabel("Recorded")
             }
             return
         }
