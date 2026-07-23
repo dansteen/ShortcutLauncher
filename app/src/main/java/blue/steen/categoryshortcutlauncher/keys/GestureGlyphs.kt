@@ -68,16 +68,29 @@ object GestureGlyphs {
     data class Match(val binding: KeyBindingEntity, val score: Float)
 
     /**
-     * Scores [stroke] (raw screen points) against every candidate with a
-     * gesture, returning matches sorted best-first.
+     * Scores [stroke] (raw screen points) against candidates (shortcut +
+     * its library stroke), returning matches sorted best-first. With
+     * [includeMirrored], the horizontal mirror of the stroke also counts —
+     * so a glyph recorded right-handed works drawn from the left edge.
      */
-    fun rank(stroke: List<Point>, candidates: List<KeyBindingEntity>): List<Match> {
+    fun rank(
+        stroke: List<Point>,
+        candidates: List<Pair<KeyBindingEntity, String>>,
+        includeMirrored: Boolean
+    ): List<Match> {
         val normalized = normalize(stroke)
         if (normalized.isEmpty()) return emptyList()
-        return candidates.mapNotNull { binding ->
-            val template = binding.gesture?.let { deserialize(it) } ?: return@mapNotNull null
+        val mirrored = if (includeMirrored) {
+            normalize(stroke.map { Point(-it.x, it.y) })
+        } else {
+            null
+        }
+        return candidates.mapNotNull { (binding, strokeText) ->
+            val template = deserialize(strokeText)
             if (template.size < 2) return@mapNotNull null
-            Match(binding, score(normalized, template))
+            var best = score(normalized, template)
+            mirrored?.let { best = maxOf(best, score(it, template)) }
+            Match(binding, best)
         }.sortedByDescending { it.score }
     }
 

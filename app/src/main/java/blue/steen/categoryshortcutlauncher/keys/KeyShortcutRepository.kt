@@ -38,16 +38,35 @@ class KeyShortcutRepository private constructor(context: Context) {
             resolved
         }
 
+    fun observeGestures(): Flow<List<GestureEntity>> = dao.observeGestures()
+
+    suspend fun addGesture(name: String, stroke: String): Long =
+        dao.insertGesture(GestureEntity(name = name, stroke = stroke))
+
+    suspend fun updateGesture(id: Long, name: String, stroke: String) =
+        dao.updateGesture(id, name, stroke)
+
+    suspend fun deleteGesture(id: Long) {
+        dao.clearGestureReferences(id)
+        dao.deleteGesture(id)
+    }
+
     /**
-     * Shortcuts with a gesture trigger that are in scope right now: global
-     * ones plus the active context's. Context-scoped candidates sort first
-     * so near-tie matches prefer the active context.
+     * Shortcuts with a gesture trigger that are in scope right now (each
+     * paired with its library stroke): global ones plus the active
+     * context's. Context-scoped candidates sort first so near-tie matches
+     * prefer the active context.
      */
-    val effectiveGestures: Flow<List<KeyBindingEntity>> =
-        combine(dao.observeBindings(), _activeContextId) { bindings, active ->
+    val effectiveGestures: Flow<List<Pair<KeyBindingEntity, String>>> =
+        combine(
+            dao.observeBindings(), dao.observeGestures(), _activeContextId
+        ) { bindings, gestures, active ->
+            val strokesById = gestures.associate { it.id to it.stroke }
             bindings.filter {
-                it.gesture != null && (it.contextId == null || it.contextId == active)
-            }.sortedBy { it.contextId == null }
+                it.gestureId != null && (it.contextId == null || it.contextId == active)
+            }.mapNotNull { binding ->
+                strokesById[binding.gestureId]?.let { binding to it }
+            }.sortedBy { it.first.contextId == null }
         }
 
     /**
@@ -78,7 +97,9 @@ class KeyShortcutRepository private constructor(context: Context) {
         /** Strip center as a percentage of screen height. */
         val positionPercent: Int,
         val lengthDp: Int,
-        val thicknessDp: Int
+        val thicknessDp: Int,
+        /** Also match the horizontal mirror of each glyph (left-hand friendly). */
+        val matchMirrored: Boolean
     )
 
     private val _gestureArea = MutableStateFlow(loadGestureArea())
@@ -89,7 +110,8 @@ class KeyShortcutRepository private constructor(context: Context) {
         rightEdge = prefs.getBoolean(PREF_GESTURE_RIGHT, true),
         positionPercent = prefs.getInt(PREF_GESTURE_POSITION, 50),
         lengthDp = prefs.getInt(PREF_GESTURE_LENGTH, 140),
-        thicknessDp = prefs.getInt(PREF_GESTURE_THICKNESS, 10)
+        thicknessDp = prefs.getInt(PREF_GESTURE_THICKNESS, 10),
+        matchMirrored = prefs.getBoolean(PREF_GESTURE_MIRRORED, true)
     )
 
     fun setGestureArea(config: GestureAreaConfig) {
@@ -99,6 +121,7 @@ class KeyShortcutRepository private constructor(context: Context) {
             .putInt(PREF_GESTURE_POSITION, config.positionPercent)
             .putInt(PREF_GESTURE_LENGTH, config.lengthDp)
             .putInt(PREF_GESTURE_THICKNESS, config.thicknessDp)
+            .putBoolean(PREF_GESTURE_MIRRORED, config.matchMirrored)
             .apply()
         _gestureArea.value = config
     }
@@ -144,6 +167,7 @@ class KeyShortcutRepository private constructor(context: Context) {
         private const val PREF_GESTURE_POSITION = "gesture_area_position"
         private const val PREF_GESTURE_LENGTH = "gesture_area_length"
         private const val PREF_GESTURE_THICKNESS = "gesture_area_thickness"
+        private const val PREF_GESTURE_MIRRORED = "gesture_match_mirrored"
 
         const val META_MASK = KeyEvent.META_CTRL_ON or KeyEvent.META_ALT_ON or
             KeyEvent.META_SHIFT_ON or KeyEvent.META_META_ON

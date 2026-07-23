@@ -43,7 +43,8 @@ class KeyShortcutService : AccessibilityService() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var bindings: Map<Pair<Int, Int>, KeyBindingEntity> = emptyMap()
-    private var gestureShortcuts: List<KeyBindingEntity> = emptyList()
+    private var gestureShortcuts: List<Pair<KeyBindingEntity, String>> = emptyList()
+    private var matchMirrored: Boolean = true
     private var contextsById: Map<Long, KeyContextEntity> = emptyMap()
     private val consumedDowns = mutableSetOf<Int>()
     private var flashView: View? = null
@@ -71,7 +72,10 @@ class KeyShortcutService : AccessibilityService() {
             repo.effectiveGestures.collect { gestureShortcuts = it }
         }
         scope.launch {
-            repo.gestureArea.collect { applyGestureArea(it) }
+            repo.gestureArea.collect {
+                matchMirrored = it.matchMirrored
+                applyGestureArea(it)
+            }
         }
     }
 
@@ -411,7 +415,7 @@ class KeyShortcutService : AccessibilityService() {
         val density = resources.displayMetrics.density
         // Too short to be a deliberate glyph — likely an accidental brush.
         if (GestureGlyphs.pathLength(stroke) < 48 * density) return
-        val ranked = GestureGlyphs.rank(stroke, gestureShortcuts)
+        val ranked = GestureGlyphs.rank(stroke, gestureShortcuts, matchMirrored)
         val best = ranked.firstOrNull()
         if (best == null || best.score < GestureGlyphs.MATCH_THRESHOLD) {
             flashLabel("?")
@@ -452,7 +456,7 @@ class KeyShortcutService : AccessibilityService() {
         }
 
         override fun onDraw(canvas: Canvas) {
-            canvas.drawColor(0x22000000)
+            // No scrim: the trail floats over the undimmed app.
             canvas.drawPath(path, paint)
         }
     }

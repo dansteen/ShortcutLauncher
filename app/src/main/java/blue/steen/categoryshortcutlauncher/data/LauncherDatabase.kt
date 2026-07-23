@@ -6,13 +6,17 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import blue.steen.categoryshortcutlauncher.keys.GestureEntity
 import blue.steen.categoryshortcutlauncher.keys.KeyBindingEntity
 import blue.steen.categoryshortcutlauncher.keys.KeyContextEntity
 import blue.steen.categoryshortcutlauncher.keys.KeyDao
 
 @Database(
-    entities = [RegionEntity::class, ItemEntity::class, KeyContextEntity::class, KeyBindingEntity::class],
-    version = 7,
+    entities = [
+        RegionEntity::class, ItemEntity::class, KeyContextEntity::class,
+        KeyBindingEntity::class, GestureEntity::class
+    ],
+    version = 8,
     exportSchema = false
 )
 abstract class LauncherDatabase : RoomDatabase() {
@@ -85,6 +89,39 @@ abstract class LauncherDatabase : RoomDatabase() {
             }
         }
 
+        // Inline gesture strokes become a named library; shortcuts point at
+        // library rows so one glyph can drive different actions per context.
+        private val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE `gestures` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`name` TEXT NOT NULL, `stroke` TEXT NOT NULL)"
+                )
+                db.execSQL(
+                    "INSERT INTO gestures (name, stroke) " +
+                        "SELECT label, gesture FROM key_bindings WHERE gesture IS NOT NULL"
+                )
+                db.execSQL(
+                    "CREATE TABLE `key_bindings_new` " +
+                        "(`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `contextId` INTEGER, " +
+                        "`keyCode` INTEGER, `metaMask` INTEGER, " +
+                        "`actionType` TEXT NOT NULL, `targetPackage` TEXT, `targetClass` TEXT, " +
+                        "`targetContextId` INTEGER, `label` TEXT NOT NULL, `argument` TEXT, " +
+                        "`gestureId` INTEGER)"
+                )
+                db.execSQL(
+                    "INSERT INTO key_bindings_new (id, contextId, keyCode, metaMask, actionType, " +
+                        "targetPackage, targetClass, targetContextId, label, argument, gestureId) " +
+                        "SELECT b.id, b.contextId, b.keyCode, b.metaMask, b.actionType, " +
+                        "b.targetPackage, b.targetClass, b.targetContextId, b.label, b.argument, " +
+                        "(SELECT g.id FROM gestures g WHERE g.stroke = b.gesture LIMIT 1) " +
+                        "FROM key_bindings b"
+                )
+                db.execSQL("DROP TABLE key_bindings")
+                db.execSQL("ALTER TABLE key_bindings_new RENAME TO key_bindings")
+            }
+        }
+
         @Volatile
         private var instance: LauncherDatabase? = null
 
@@ -96,7 +133,7 @@ abstract class LauncherDatabase : RoomDatabase() {
                     "launcher.db"
                 ).addMigrations(
                     MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4,
-                    MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7
+                    MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8
                 )
                     .build().also { instance = it }
             }

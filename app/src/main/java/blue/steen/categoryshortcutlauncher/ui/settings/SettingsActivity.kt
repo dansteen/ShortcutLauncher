@@ -250,6 +250,23 @@ class SettingsActivity : ComponentActivity() {
                             color = MaterialTheme.colorScheme.error
                         )
                     }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Match mirrored gestures")
+                            Text(
+                                "A glyph also fires drawn flipped left-to-right",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.outline
+                            )
+                        }
+                        Switch(
+                            checked = config.matchMirrored,
+                            onCheckedChange = { update(config.copy(matchMirrored = it)) }
+                        )
+                    }
                     Text(
                         "Vertical position — ${config.positionPercent}%",
                         style = MaterialTheme.typography.bodyMedium,
@@ -289,7 +306,8 @@ class SettingsActivity : ComponentActivity() {
                             rightEdge = true,
                             positionPercent = 50,
                             lengthDp = 140,
-                            thicknessDp = 10
+                            thicknessDp = 10,
+                            matchMirrored = true
                         )
                     )
                 }) { Text("Reset") }

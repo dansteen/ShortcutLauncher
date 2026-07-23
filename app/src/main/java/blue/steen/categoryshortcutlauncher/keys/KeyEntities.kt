@@ -44,12 +44,24 @@ object KeyActionType {
 }
 
 /**
+ * A named glyph in the gesture library ([stroke] is a normalized stroke,
+ * see [GestureGlyphs]). Shortcuts reference gestures by id, so one glyph
+ * can trigger different actions in different contexts.
+ */
+@Entity(tableName = "gestures")
+data class GestureEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val stroke: String
+)
+
+/**
  * A global (contextId == null) or per-context shortcut: an action plus at
- * least one trigger — a key combo (keyCode/metaMask) and/or a drawn gesture
- * glyph (normalized stroke, see [GestureGlyphs]). Parameter use by action
- * type: LAUNCH -> targetPackage/targetClass; CONTEXT -> targetContextId;
- * APP_SHORTCUT -> targetPackage + argument (shortcut id); TASKER -> argument
- * (task name); OPEN_URL -> argument (url); the rest are parameterless.
+ * least one trigger — a key combo (keyCode/metaMask) and/or a library
+ * gesture ([gestureId]). Parameter use by action type: LAUNCH ->
+ * targetPackage/targetClass; CONTEXT -> targetContextId; APP_SHORTCUT ->
+ * targetPackage + argument (shortcut id); TASKER -> argument (task name);
+ * OPEN_URL -> argument (url); the rest are parameterless.
  */
 @Entity(tableName = "key_bindings")
 data class KeyBindingEntity(
@@ -63,7 +75,7 @@ data class KeyBindingEntity(
     val targetContextId: Long?,
     val label: String,
     val argument: String? = null,
-    val gesture: String? = null
+    val gestureId: Long? = null
 )
 
 @Dao
@@ -104,4 +116,20 @@ interface KeyDao {
 
     @Query("DELETE FROM key_bindings WHERE id = :id")
     suspend fun deleteBinding(id: Long)
+
+    @Query("SELECT * FROM gestures ORDER BY name COLLATE NOCASE")
+    fun observeGestures(): Flow<List<GestureEntity>>
+
+    @Insert
+    suspend fun insertGesture(gesture: GestureEntity): Long
+
+    @Query("UPDATE gestures SET name = :name, stroke = :stroke WHERE id = :id")
+    suspend fun updateGesture(id: Long, name: String, stroke: String)
+
+    @Query("DELETE FROM gestures WHERE id = :id")
+    suspend fun deleteGesture(id: Long)
+
+    /** Detaches a deleted gesture from any shortcuts that used it. */
+    @Query("UPDATE key_bindings SET gestureId = NULL WHERE gestureId = :id")
+    suspend fun clearGestureReferences(id: Long)
 }
