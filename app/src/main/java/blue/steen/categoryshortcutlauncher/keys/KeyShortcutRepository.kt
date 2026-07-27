@@ -77,6 +77,69 @@ class KeyShortcutRepository private constructor(context: Context) {
     suspend fun setShortcutGesture(bindingId: Long, gestureId: Long?) =
         dao.setBindingGesture(bindingId, gestureId)
 
+    // ------------------------------------------------------------ launch arcs
+
+    fun observeArcs(): Flow<List<ArcEntity>> = dao.observeArcs()
+    fun observeArcItems(): Flow<List<ArcItemEntity>> = dao.observeArcItems()
+
+    suspend fun addArc(name: String): Long = dao.insertArc(ArcEntity(name = name))
+
+    suspend fun renameArc(id: Long, name: String) = dao.renameArc(id, name)
+
+    suspend fun deleteArc(id: Long) {
+        dao.deleteArcItems(id)
+        dao.clearChildArcReferences(id)
+        dao.deleteBindingsShowingArc(id.toString())
+        dao.deleteArc(id)
+        if (_arcArea.value.rootArcId == id) {
+            setArcArea(_arcArea.value.copy(rootArcId = null))
+        }
+    }
+
+    suspend fun putArcItem(item: ArcItemEntity) {
+        // One item per (arc, slot): replace whatever was there.
+        dao.deleteArcItemAt(item.arcId, item.slot)
+        dao.insertArcItem(item)
+    }
+
+    suspend fun removeArcItem(arcId: Long, slot: Int) = dao.deleteArcItemAt(arcId, slot)
+
+    /** Placement of the launch-arc activation strips on screen edges. */
+    data class ArcAreaConfig(
+        val leftEdge: Boolean,
+        val rightEdge: Boolean,
+        /** Strip center as a percentage of screen height. */
+        val positionPercent: Int,
+        val lengthDp: Int,
+        val thicknessDp: Int,
+        /** Arc opened by the edge strips; null disables them. */
+        val rootArcId: Long?
+    )
+
+    private val _arcArea = MutableStateFlow(loadArcArea())
+    val arcArea: StateFlow<ArcAreaConfig> = _arcArea
+
+    private fun loadArcArea() = ArcAreaConfig(
+        leftEdge = prefs.getBoolean(PREF_ARC_LEFT, false),
+        rightEdge = prefs.getBoolean(PREF_ARC_RIGHT, true),
+        positionPercent = prefs.getInt(PREF_ARC_POSITION, 30),
+        lengthDp = prefs.getInt(PREF_ARC_LENGTH, 140),
+        thicknessDp = prefs.getInt(PREF_ARC_THICKNESS, 10),
+        rootArcId = prefs.getLong(PREF_ARC_ROOT, -1L).takeIf { it >= 0 }
+    )
+
+    fun setArcArea(config: ArcAreaConfig) {
+        prefs.edit()
+            .putBoolean(PREF_ARC_LEFT, config.leftEdge)
+            .putBoolean(PREF_ARC_RIGHT, config.rightEdge)
+            .putInt(PREF_ARC_POSITION, config.positionPercent)
+            .putInt(PREF_ARC_LENGTH, config.lengthDp)
+            .putInt(PREF_ARC_THICKNESS, config.thicknessDp)
+            .putLong(PREF_ARC_ROOT, config.rootArcId ?: -1L)
+            .apply()
+        _arcArea.value = config
+    }
+
     /**
      * Shortcuts with a gesture trigger that are in scope right now (each
      * paired with its library stroke): global ones plus the active
@@ -194,6 +257,12 @@ class KeyShortcutRepository private constructor(context: Context) {
         private const val PREF_GESTURE_LENGTH = "gesture_area_length"
         private const val PREF_GESTURE_THICKNESS = "gesture_area_thickness"
         private const val PREF_GESTURE_MIRRORED = "gesture_match_mirrored"
+        private const val PREF_ARC_LEFT = "arc_area_left"
+        private const val PREF_ARC_RIGHT = "arc_area_right"
+        private const val PREF_ARC_POSITION = "arc_area_position"
+        private const val PREF_ARC_LENGTH = "arc_area_length"
+        private const val PREF_ARC_THICKNESS = "arc_area_thickness"
+        private const val PREF_ARC_ROOT = "arc_area_root_arc"
 
         const val META_MASK = KeyEvent.META_CTRL_ON or KeyEvent.META_ALT_ON or
             KeyEvent.META_SHIFT_ON or KeyEvent.META_META_ON

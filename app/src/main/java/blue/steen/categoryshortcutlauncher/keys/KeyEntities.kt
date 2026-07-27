@@ -22,6 +22,7 @@ data class KeyContextEntity(
 object KeyActionType {
     const val LAUNCH = "LAUNCH"
     const val CONSOLE = "CONSOLE"
+    const val SHOW_ARC = "SHOW_ARC"
     const val CONTEXT = "CONTEXT"
     const val APP_SHORTCUT = "APP_SHORTCUT"
     const val TASKER = "TASKER"
@@ -42,6 +43,38 @@ object KeyActionType {
     const val PASTE = "PASTE"
     const val SELECT_ALL = "SELECT_ALL"
 }
+
+/**
+ * A launch arc: a radial menu of items at fixed compass slots. Items keep
+ * their angle forever (path memory); arcs nest via [ArcItemEntity.childArcId].
+ */
+@Entity(tableName = "arcs")
+data class ArcEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String
+)
+
+/**
+ * One slot of an arc. [slot] is a compass position (0=N, 1=NE, 2=E, 3=SE,
+ * 4=S, 5=SW, 6=W, 7=NW) — chosen by the user, stable forever, mirrored
+ * left-right when the arc opens from the opposite edge. [actionType] reuses
+ * [KeyActionType] and may be null for container-only items; [childArcId]
+ * opens a nested arc (the action, if any, fires on entry without a lift —
+ * leaf items fire on finger lift).
+ */
+@Entity(tableName = "arc_items")
+data class ArcItemEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val arcId: Long,
+    val slot: Int,
+    val actionType: String?,
+    val targetPackage: String?,
+    val targetClass: String?,
+    val targetContextId: Long?,
+    val label: String,
+    val argument: String? = null,
+    val childArcId: Long? = null
+)
 
 /**
  * A named glyph in the gesture library ([stroke] is a normalized stroke,
@@ -136,4 +169,37 @@ interface KeyDao {
     /** Attaches (or with null, detaches) a gesture on one shortcut. */
     @Query("UPDATE key_bindings SET gestureId = :gestureId WHERE id = :bindingId")
     suspend fun setBindingGesture(bindingId: Long, gestureId: Long?)
+
+    @Query("SELECT * FROM arcs ORDER BY name COLLATE NOCASE")
+    fun observeArcs(): Flow<List<ArcEntity>>
+
+    @Query("SELECT * FROM arc_items")
+    fun observeArcItems(): Flow<List<ArcItemEntity>>
+
+    @Insert
+    suspend fun insertArc(arc: ArcEntity): Long
+
+    @Query("UPDATE arcs SET name = :name WHERE id = :id")
+    suspend fun renameArc(id: Long, name: String)
+
+    @Query("DELETE FROM arcs WHERE id = :id")
+    suspend fun deleteArc(id: Long)
+
+    @Query("DELETE FROM arc_items WHERE arcId = :arcId")
+    suspend fun deleteArcItems(arcId: Long)
+
+    /** Detaches a deleted arc from any items that nested it. */
+    @Query("UPDATE arc_items SET childArcId = NULL WHERE childArcId = :arcId")
+    suspend fun clearChildArcReferences(arcId: Long)
+
+    /** Removes shortcuts whose action shows a deleted arc. */
+    @Query("DELETE FROM key_bindings WHERE actionType = 'SHOW_ARC' AND argument = :arcIdText")
+    suspend fun deleteBindingsShowingArc(arcIdText: String)
+
+    /** REPLACE keeps one item per (arc, slot) when re-inserting with the same id. */
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertArcItem(item: ArcItemEntity): Long
+
+    @Query("DELETE FROM arc_items WHERE arcId = :arcId AND slot = :slot")
+    suspend fun deleteArcItemAt(arcId: Long, slot: Int)
 }

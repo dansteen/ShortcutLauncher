@@ -50,6 +50,8 @@ class KeyShortcutService : AccessibilityService() {
     private var flashView: View? = null
     private val gestureStrips = mutableListOf<View>()
     private var gestureCanvas: GestureTrailView? = null
+    private val arcStrips = mutableListOf<View>()
+    private var arcController: ArcOverlayController? = null
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -76,6 +78,32 @@ class KeyShortcutService : AccessibilityService() {
                 matchMirrored = it.matchMirrored
                 applyGestureArea(it)
             }
+        }
+        val controller = ArcOverlayController(this, scope) { item ->
+            item.actionType?.let { type ->
+                runAction(
+                    KeyBindingEntity(
+                        contextId = null,
+                        keyCode = null,
+                        metaMask = null,
+                        actionType = type,
+                        targetPackage = item.targetPackage,
+                        targetClass = item.targetClass,
+                        targetContextId = item.targetContextId,
+                        label = item.label,
+                        argument = item.argument
+                    )
+                )
+            }
+        }
+        arcController = controller
+        scope.launch {
+            repo.observeArcItems().collect { items ->
+                controller.itemsByArc = items.groupBy { it.arcId }
+            }
+        }
+        scope.launch {
+            repo.arcArea.collect { applyArcArea(it) }
         }
     }
 
@@ -122,6 +150,10 @@ class KeyShortcutService : AccessibilityService() {
             KeyActionType.CONSOLE -> tryStart(
                 Intent(this, blue.steen.categoryshortcutlauncher.console.ConsoleActivity::class.java)
             )
+            KeyActionType.SHOW_ARC -> {
+                val arcId = binding.argument?.toLongOrNull()
+                if (arcId != null) arcController?.showTapMode(arcId)
+            }
             KeyActionType.CONTEXT -> {
                 KeyShortcutRepository.get(this).activateContext(binding.targetContextId)
                 val context = binding.targetContextId?.let { contextsById[it] }
@@ -411,6 +443,85 @@ class KeyShortcutService : AccessibilityService() {
         gestureCanvas = null
     }
 
+    /**
+     * Launch-arc activation strips. A drag starting on one opens the root
+     * arc at the finger; the strip owns the pointer stream for the whole
+     * interaction. Left-edge strips mirror the arc's slots.
+     */
+    private fun applyArcArea(config: KeyShortcutRepository.ArcAreaConfig) {
+        val windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        arcStrips.forEach { runCatching { windowManager.removeView(it) } }
+        arcStrips.clear()
+        val rootArcId = config.rootArcId ?: return
+        if (config.rightEdge) {
+            addArcStrip(windowManager, config, rootArcId, leftSide = false)
+        }
+        if (config.leftEdge) {
+            addArcStrip(windowManager, config, rootArcId, leftSide = true)
+        }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun addArcStrip(
+        windowManager: WindowManager,
+        config: KeyShortcutRepository.ArcAreaConfig,
+        rootArcId: Long,
+        leftSide: Boolean
+    ) {
+        val density = resources.displayMetrics.density
+        val strip = View(this).apply {
+            background = GradientDrawable().apply {
+                setColor(0x406750A4)
+                cornerRadius = 8 * density
+            }
+        }
+        strip.setOnTouchListener { _, event ->
+            val controller = arcController ?: return@setOnTouchListener false
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    controller.beginDrag(event.rawX, event.rawY, rootArcId, leftSide)
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    controller.dragMove(event.rawX, event.rawY)
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    controller.endDrag(fire = true)
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    controller.endDrag(fire = false)
+                    true
+                }
+                else -> false
+            }
+        }
+        val lengthPx = (config.lengthDp * density).toInt()
+        val screenHeight = resources.displayMetrics.heightPixels
+        val params = WindowManager.LayoutParams(
+            (config.thicknessDp * density).toInt(),
+            lengthPx,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or (if (leftSide) Gravity.START else Gravity.END)
+            y = (screenHeight * config.positionPercent / 100 - lengthPx / 2)
+                .coerceIn(0, maxOf(0, screenHeight - lengthPx))
+        }
+        try {
+            windowManager.addView(strip, params)
+        } catch (e: Exception) {
+            return
+        }
+        strip.post {
+            strip.systemGestureExclusionRects =
+                listOf(Rect(0, 0, strip.width, strip.height))
+        }
+        arcStrips.add(strip)
+    }
+
     private fun recognizeStroke(stroke: List<GestureGlyphs.Point>) {
         val density = resources.displayMetrics.density
         // Too short to be a deliberate glyph — likely an accidental brush.
@@ -536,6 +647,9 @@ class KeyShortcutService : AccessibilityService() {
         hideGestureCanvas()
         gestureStrips.forEach { runCatching { windowManager.removeView(it) } }
         gestureStrips.clear()
+        arcController?.hide()
+        arcStrips.forEach { runCatching { windowManager.removeView(it) } }
+        arcStrips.clear()
         scope.cancel()
         super.onDestroy()
     }

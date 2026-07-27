@@ -91,6 +91,7 @@ import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.AppShortcut
 import androidx.compose.material.icons.filled.Assistant
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.BubbleChart
 import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ContentCopy
@@ -140,7 +141,8 @@ class KeyboardShortcutsActivity : ComponentActivity() {
             "Apps", listOf(
                 ActionDef(KeyActionType.LAUNCH, "Launch app", Icons.Filled.Apps, true),
                 ActionDef(KeyActionType.APP_SHORTCUT, "Launch app shortcut", Icons.Filled.AppShortcut, true),
-                ActionDef(KeyActionType.CONSOLE, "Open console", Icons.Filled.Terminal, false)
+                ActionDef(KeyActionType.CONSOLE, "Open console", Icons.Filled.Terminal, false),
+                ActionDef(KeyActionType.SHOW_ARC, "Show launch arc", Icons.Filled.BubbleChart, true)
             )
         ),
         ActionSection(
@@ -526,12 +528,19 @@ class KeyboardShortcutsActivity : ComponentActivity() {
         var urlText by remember {
             mutableStateOf(existing?.takeIf { it.actionType == KeyActionType.OPEN_URL }?.argument ?: "")
         }
+        var arcId by remember {
+            mutableStateOf(
+                existing?.takeIf { it.actionType == KeyActionType.SHOW_ARC }?.argument?.toLongOrNull()
+            )
+        }
+        val arcs by repo.observeArcs().collectAsState(emptyList())
         var editorContextId by remember { mutableStateOf(target.contextId) }
         var detecting by remember { mutableStateOf(false) }
 
         var appDialog by remember { mutableStateOf(false) }
         var contextDialog by remember { mutableStateOf(false) }
         var taskerDialog by remember { mutableStateOf(false) }
+        var arcDialog by remember { mutableStateOf(false) }
         var argumentDialogFor by remember { mutableStateOf<String?>(null) }
 
         // App-shortcut picking reuses the same picker exposed to external apps
@@ -594,6 +603,7 @@ class KeyboardShortcutsActivity : ComponentActivity() {
             KeyActionType.CONTEXT -> contexts.firstOrNull { it.id == selectedContextId }?.name
             KeyActionType.TASKER -> taskerTask.takeIf { it.isNotBlank() }
             KeyActionType.OPEN_URL -> urlText.takeIf { it.isNotBlank() }
+            KeyActionType.SHOW_ARC -> arcs.firstOrNull { it.id == arcId }?.name
             else -> null
         }
 
@@ -639,6 +649,7 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                                         KeyActionType.APP_SHORTCUT -> shortcut?.second
                                         KeyActionType.TASKER -> taskerTask.trim()
                                         KeyActionType.OPEN_URL -> urlText.trim()
+                                        KeyActionType.SHOW_ARC -> arcId?.toString()
                                         else -> null
                                     },
                                     label = when (actionType) {
@@ -648,6 +659,8 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                                         KeyActionType.APP_SHORTCUT -> shortcut?.third.orEmpty()
                                         KeyActionType.TASKER -> "Tasker: ${taskerTask.trim()}"
                                         KeyActionType.OPEN_URL -> urlText.trim()
+                                        KeyActionType.SHOW_ARC ->
+                                            "Arc: ${arcs.firstOrNull { it.id == arcId }?.name.orEmpty()}"
                                         else -> title
                                     }
                                 )
@@ -771,6 +784,7 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                                         KeyActionType.CONTEXT -> contextDialog = true
                                         KeyActionType.TASKER -> taskerDialog = true
                                         KeyActionType.OPEN_URL -> argumentDialogFor = def.type
+                                        KeyActionType.SHOW_ARC -> arcDialog = true
                                         else -> actionType = def.type
                                     }
                                 }
@@ -900,6 +914,39 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                 confirmButton = {},
                 dismissButton = {
                     TextButton(onClick = { contextDialog = false }) { Text("Cancel") }
+                }
+            )
+        }
+
+        if (arcDialog) {
+            AlertDialog(
+                onDismissRequest = { arcDialog = false },
+                title = { Text("Show which arc?") },
+                text = {
+                    if (arcs.isEmpty()) {
+                        Text("Create an arc first (Launch arcs in settings).")
+                    } else {
+                        LazyColumn(modifier = Modifier.height(300.dp)) {
+                            items(arcs, key = { it.id }) { a ->
+                                Text(
+                                    a.name,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            arcId = a.id
+                                            actionType = KeyActionType.SHOW_ARC
+                                            arcDialog = false
+                                        }
+                                        .padding(vertical = 12.dp)
+                                )
+                            }
+                        }
+                    }
+                },
+                confirmButton = {},
+                dismissButton = {
+                    TextButton(onClick = { arcDialog = false }) { Text("Cancel") }
                 }
             )
         }

@@ -6,6 +6,8 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import blue.steen.categoryshortcutlauncher.keys.ArcEntity
+import blue.steen.categoryshortcutlauncher.keys.ArcItemEntity
 import blue.steen.categoryshortcutlauncher.keys.GestureEntity
 import blue.steen.categoryshortcutlauncher.keys.KeyBindingEntity
 import blue.steen.categoryshortcutlauncher.keys.KeyContextEntity
@@ -14,9 +16,10 @@ import blue.steen.categoryshortcutlauncher.keys.KeyDao
 @Database(
     entities = [
         RegionEntity::class, ItemEntity::class, KeyContextEntity::class,
-        KeyBindingEntity::class, GestureEntity::class
+        KeyBindingEntity::class, GestureEntity::class,
+        ArcEntity::class, ArcItemEntity::class
     ],
-    version = 8,
+    version = 9,
     exportSchema = false
 )
 abstract class LauncherDatabase : RoomDatabase() {
@@ -122,6 +125,24 @@ abstract class LauncherDatabase : RoomDatabase() {
             }
         }
 
+        // Launch arcs: radial menus with items at fixed compass slots.
+        private val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE `arcs` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`name` TEXT NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE TABLE `arc_items` " +
+                        "(`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`arcId` INTEGER NOT NULL, `slot` INTEGER NOT NULL, " +
+                        "`actionType` TEXT, `targetPackage` TEXT, `targetClass` TEXT, " +
+                        "`targetContextId` INTEGER, `label` TEXT NOT NULL, " +
+                        "`argument` TEXT, `childArcId` INTEGER)"
+                )
+            }
+        }
+
         @Volatile
         private var instance: LauncherDatabase? = null
 
@@ -132,8 +153,8 @@ abstract class LauncherDatabase : RoomDatabase() {
                     LauncherDatabase::class.java,
                     "launcher.db"
                 ).addMigrations(
-                    MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4,
-                    MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8
+                    MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5,
+                    MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9
                 )
                     .build().also { instance = it }
             }

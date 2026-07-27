@@ -19,6 +19,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Accessibility
+import androidx.compose.material.icons.filled.BubbleChart
 import androidx.compose.material.icons.filled.Gesture
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Keyboard
@@ -138,6 +139,14 @@ class SettingsActivity : ComponentActivity() {
                 subtitle = "Draw handles and the gesture library"
             ) {
                 startActivity(Intent(this@SettingsActivity, GestureAreaActivity::class.java))
+            }
+
+            SettingsRow(
+                icon = Icons.Filled.BubbleChart,
+                title = "Launch arcs",
+                subtitle = "Radial menus you slide into from an edge"
+            ) {
+                startActivity(Intent(this@SettingsActivity, ArcActivity::class.java))
             }
 
             SettingsRow(
