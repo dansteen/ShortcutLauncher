@@ -167,24 +167,31 @@ class ArcOverlayController(
     @SuppressLint("ViewConstructor")
     private inner class ArcView : View(context) {
 
+        // Light palette: near-white pills over the app, dark text, a light
+        // purple highlight, and a subtle outline so pills read on any wallpaper.
         private val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xE6202030.toInt()
+            color = 0xF7FFFFFF.toInt()
         }
         private val highlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xF06750A4.toInt()
+            color = 0xFFD0BCFF.toInt()
+        }
+        private val pillStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 1.5f * density
+            color = 0x33000000
         }
         private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = 2.5f * density
-            color = 0xB0FFFFFF.toInt()
+            color = 0xC06750A4.toInt()
         }
         private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xFFFFFFFF.toInt()
+            color = 0xFF1D1B20.toInt()
             textSize = 11 * density
             textAlign = Paint.Align.CENTER
         }
         private val centerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0x806750A4.toInt()
+            color = 0x906750A4.toInt()
         }
         private val icons = HashMap<Long, Bitmap?>()
         private val point = PointF()
@@ -222,6 +229,7 @@ class ArcOverlayController(
                     point.x, point.y, pillRadiusPx,
                     if (isHighlighted) highlightPaint else pillPaint
                 )
+                canvas.drawCircle(point.x, point.y, pillRadiusPx, pillStrokePaint)
                 // Containers get a second ring: "there's more behind this".
                 if (item.childArcId != null) {
                     canvas.drawCircle(point.x, point.y, pillRadiusPx - 4 * density, ringPaint)

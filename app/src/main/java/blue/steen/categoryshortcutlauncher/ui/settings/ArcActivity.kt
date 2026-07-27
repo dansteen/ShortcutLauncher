@@ -4,6 +4,7 @@ import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,6 +14,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -52,8 +55,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.lifecycleScope
 import blue.steen.categoryshortcutlauncher.data.ItemKind
 import blue.steen.categoryshortcutlauncher.data.LauncherDatabase
 import blue.steen.categoryshortcutlauncher.keys.ArcEntity
@@ -303,45 +311,20 @@ class ArcActivity : ComponentActivity() {
                 )
             }
             Text(
-                "Tap a compass slot to set what it launches. Slots keep their " +
-                    "direction so paths are memorable.",
+                "Tap a slot to set what it launches. The arc opens toward the " +
+                    "screen; slots keep their direction so paths are memorable. " +
+                    "Opening from the opposite edge mirrors them automatically.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.outline,
                 modifier = Modifier.padding(bottom = 12.dp)
             )
 
-            // Compass grid: N top, going clockwise; center is empty. Width
-            // is capped so the square cells keep the whole compass on screen.
-            val grid = listOf(
-                listOf(7, 0, 1),
-                listOf(6, -1, 2),
-                listOf(5, 4, 3)
+            HalfArcEditor(
+                itemsBySlot = itemsBySlot,
+                arcName = { id -> arcs.firstOrNull { it.id == id }?.name },
+                onSlot = { editSlot = it },
+                modifier = Modifier.align(Alignment.CenterHorizontally)
             )
-            Column(
-                modifier = Modifier
-                    .widthIn(max = 460.dp)
-                    .align(Alignment.CenterHorizontally)
-                    .padding(bottom = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                grid.forEach { row ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        row.forEach { slot ->
-                            if (slot == -1) {
-                                Spacer(modifier = Modifier.weight(1f).aspectRatio(1f))
-                            } else {
-                                SlotCell(
-                                    slot = slot,
-                                    item = itemsBySlot[slot],
-                                    arcName = { id -> arcs.firstOrNull { it.id == id }?.name },
-                                    modifier = Modifier.weight(1f),
-                                    onClick = { editSlot = slot }
-                                )
-                            }
-                        }
-                    }
-                }
-            }
         }
 
         editSlot?.let { slot ->
@@ -356,27 +339,89 @@ class ArcActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * The definable (west) half of the arc, laid out as an actual arc: the
+     * five reachable slots — N, NW, W, SW, S — sit at their true compass
+     * angles around a pivot on the right, mirroring the runtime menu. The
+     * east half is intentionally omitted (unreachable when dragging in from
+     * the right edge; the left edge mirrors these).
+     */
     @Composable
-    private fun SlotCell(
+    private fun HalfArcEditor(
+        itemsBySlot: Map<Int, ArcItemEntity>,
+        arcName: (Long) -> String?,
+        onSlot: (Int) -> Unit,
+        modifier: Modifier = Modifier
+    ) {
+        val slots = intArrayOf(0, 7, 6, 5, 4) // N, NW, W, SW, S
+        val widthDp = 380.dp
+        val heightDp = 384.dp
+        val cell = 96.dp
+        val pivotX = 300.dp
+        val pivotY = heightDp / 2
+        val radius = 140.dp
+        val arcColor = MaterialTheme.colorScheme.outlineVariant
+        val density = LocalDensity.current
+
+        Box(modifier = modifier.width(widthDp).height(heightDp)) {
+            Canvas(modifier = Modifier.matchParentSize()) {
+                val r = with(density) { radius.toPx() }
+                val cx = with(density) { pivotX.toPx() }
+                val cy = with(density) { pivotY.toPx() }
+                // West semicircle: S (down, 90°) sweeping 180° through W to N.
+                drawArc(
+                    color = arcColor,
+                    startAngle = 90f,
+                    sweepAngle = 180f,
+                    useCenter = false,
+                    topLeft = Offset(cx - r, cy - r),
+                    size = Size(r * 2, r * 2),
+                    style = Stroke(width = with(density) { 2.dp.toPx() })
+                )
+                drawCircle(arcColor, radius = with(density) { 5.dp.toPx() }, center = Offset(cx, cy))
+            }
+            slots.forEach { slot ->
+                val dx = ArcOverlayController.SLOT_DX[slot]
+                val dy = ArcOverlayController.SLOT_DY[slot]
+                Box(
+                    modifier = Modifier
+                        .offset(
+                            x = pivotX + radius * dx - cell / 2,
+                            y = pivotY + radius * dy - cell / 2
+                        )
+                        .size(cell)
+                ) {
+                    ArcSlotCell(
+                        slot = slot,
+                        item = itemsBySlot[slot],
+                        arcName = arcName,
+                        onClick = { onSlot(slot) }
+                    )
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun ArcSlotCell(
         slot: Int,
         item: ArcItemEntity?,
         arcName: (Long) -> String?,
-        modifier: Modifier,
         onClick: () -> Unit
     ) {
         Column(
-            modifier = modifier
-                .aspectRatio(1f)
+            modifier = Modifier
+                .fillMaxSize()
                 .clickable(onClick = onClick)
                 .border(
                     1.dp,
                     MaterialTheme.colorScheme.outlineVariant,
-                    RoundedCornerShape(12.dp)
+                    CircleShape
                 )
                 .background(
                     if (item != null) MaterialTheme.colorScheme.primaryContainer
                     else MaterialTheme.colorScheme.surface,
-                    RoundedCornerShape(12.dp)
+                    CircleShape
                 )
                 .padding(6.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -390,7 +435,7 @@ class ArcActivity : ComponentActivity() {
             if (item != null) {
                 Text(
                     item.label,
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = MaterialTheme.typography.labelMedium,
                     maxLines = 2,
                     textAlign = TextAlign.Center,
                     overflow = TextOverflow.Ellipsis
@@ -502,16 +547,18 @@ class ArcActivity : ComponentActivity() {
                 Row {
                     if (existing != null) {
                         TextButton(onClick = {
+                            // Persist on the activity scope: onDone() disposes
+                            // this dialog, which would cancel a dialog-scoped
+                            // launch mid-write (the "set it twice" bug).
+                            lifecycleScope.launch { repo.removeArcItem(arcId, slot) }
                             onDone()
-                            scope.launch { repo.removeArcItem(arcId, slot) }
                         }) { Text("Remove") }
                     }
                     TextButton(
                         enabled = canSave,
                         onClick = {
                             val selectedApp = app
-                            onDone()
-                            scope.launch {
+                            lifecycleScope.launch {
                                 repo.putArcItem(
                                     ArcItemEntity(
                                         id = existing?.id ?: 0,
@@ -530,6 +577,7 @@ class ArcActivity : ComponentActivity() {
                                     )
                                 )
                             }
+                            onDone()
                         }
                     ) { Text("Save") }
                 }
