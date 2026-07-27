@@ -31,6 +31,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
@@ -297,6 +298,7 @@ class ArcActivity : ComponentActivity() {
             allItems.filter { it.arcId == arcId }.associateBy { it.slot }
         }
         var editSlot by remember { mutableStateOf<Int?>(null) }
+        var renaming by remember { mutableStateOf(false) }
 
         Column(
             modifier = Modifier.fillMaxSize().statusBarsPadding().padding(16.dp)
@@ -309,6 +311,9 @@ class ArcActivity : ComponentActivity() {
                     arc?.name ?: "Arc",
                     style = MaterialTheme.typography.titleLarge
                 )
+                IconButton(onClick = { renaming = true }) {
+                    Icon(Icons.Filled.Edit, contentDescription = "Rename arc")
+                }
             }
             Text(
                 "Tap a slot to set what it launches. The arc opens toward the " +
@@ -335,6 +340,32 @@ class ArcActivity : ComponentActivity() {
                 existing = itemsBySlot[slot],
                 arcs = arcs.filter { it.id != arcId },
                 onDone = { editSlot = null }
+            )
+        }
+
+        if (renaming) {
+            var name by remember(arc) { mutableStateOf(arc?.name ?: "") }
+            AlertDialog(
+                onDismissRequest = { renaming = false },
+                title = { Text("Rename arc") },
+                text = {
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        singleLine = true,
+                        label = { Text("Name") }
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        enabled = name.isNotBlank(),
+                        onClick = {
+                            lifecycleScope.launch { repo.renameArc(arcId, name.trim()) }
+                            renaming = false
+                        }
+                    ) { Text("Save") }
+                },
+                dismissButton = { TextButton(onClick = { renaming = false }) { Text("Cancel") } }
             )
         }
     }
