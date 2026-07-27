@@ -6,11 +6,13 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -41,6 +43,7 @@ import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.ViewCarousel
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -53,9 +56,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import blue.steen.categoryshortcutlauncher.data.ItemKind
@@ -398,6 +404,36 @@ fun TaskerTaskDialog(
     )
 }
 
+/** A context's icon (emoji or custom image) followed by its name. */
+@Composable
+fun ContextLabel(
+    icon: String?,
+    text: String,
+    style: TextStyle = LocalTextStyle.current
+) {
+    val context = LocalContext.current
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        if (ContextIcons.isFile(icon)) {
+            val bmp by produceState<ImageBitmap?>(null, icon) {
+                value = withContext(Dispatchers.IO) {
+                    ContextIcons.bitmapFor(context, icon!!)?.asImageBitmap()
+                }
+            }
+            bmp?.let {
+                Image(
+                    bitmap = it,
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp).clip(RoundedCornerShape(4.dp))
+                )
+            }
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(text, style = style)
+        } else {
+            Text(listOfNotNull(icon, text).joinToString(" "), style = style)
+        }
+    }
+}
+
 /** Picks the context an "Activate context" action switches to. */
 @Composable
 fun ContextPickDialog(
@@ -420,9 +456,9 @@ fun ContextPickDialog(
                                 .clickable { onPick(ctx) }
                                 .padding(vertical = 12.dp)
                         ) {
-                            Text(
-                                listOfNotNull(ctx.icon.takeIf { !ContextIcons.isFile(it) }, ctx.name)
-                                    .joinToString(" "),
+                            ContextLabel(
+                                icon = ctx.icon,
+                                text = ctx.name,
                                 style = MaterialTheme.typography.bodyLarge
                             )
                         }

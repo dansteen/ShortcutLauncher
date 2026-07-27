@@ -870,36 +870,6 @@ class KeyboardShortcutsActivity : ComponentActivity() {
         }
     }
 
-    /** A context's icon (emoji or custom image) followed by its name. */
-    @Composable
-    private fun ContextLabel(
-        icon: String?,
-        text: String,
-        style: TextStyle = LocalTextStyle.current
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            if (ContextIcons.isFile(icon)) {
-                val bmp by produceState<ImageBitmap?>(null, icon) {
-                    value = withContext(Dispatchers.IO) {
-                        ContextIcons.bitmapFor(this@KeyboardShortcutsActivity, icon!!)
-                            ?.asImageBitmap()
-                    }
-                }
-                bmp?.let {
-                    Image(
-                        bitmap = it,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp).clip(RoundedCornerShape(4.dp))
-                    )
-                }
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(text, style = style)
-            } else {
-                Text(listOfNotNull(icon, text).joinToString(" "), style = style)
-            }
-        }
-    }
-
     /** Create/edit a context: name plus an optional emoji icon for the activation flash. */
     @OptIn(ExperimentalLayoutApi::class)
     @Composable

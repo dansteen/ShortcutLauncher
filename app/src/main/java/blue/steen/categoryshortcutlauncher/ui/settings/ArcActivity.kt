@@ -3,6 +3,7 @@ package blue.steen.categoryshortcutlauncher.ui.settings
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -32,6 +33,7 @@ import androidx.compose.foundation.border
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.AlertDialog
@@ -42,6 +44,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
@@ -105,10 +108,26 @@ class ArcActivity : ComponentActivity() {
                     if (arc == null) {
                         ArcListScreen(onEdit = { editingArc = it.id })
                     } else {
+                        // System back leaves the slot editor for the arc list,
+                        // rather than closing the whole screen.
+                        BackHandler { editingArc = null }
                         ArcSlotEditor(arcId = arc, onDone = { editingArc = null })
                     }
                 }
             }
+        }
+    }
+
+    /** An obviously-tappable dropdown anchor (outlined, with a caret). */
+    @Composable
+    private fun PickerButton(text: String, onClick: () -> Unit) {
+        OutlinedButton(onClick = onClick) {
+            Text(text)
+            Icon(
+                Icons.Filled.ArrowDropDown,
+                contentDescription = null,
+                modifier = Modifier.padding(start = 4.dp)
+            )
         }
     }
 
@@ -156,7 +175,9 @@ class ArcActivity : ComponentActivity() {
                 )
             }
 
-            // Which arc the edge strips open.
+            // Which arc the edge strips open. With none set there are no
+            // strips at all, so say so loudly — a silent "None" reads as a
+            // vanished feature.
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
@@ -164,9 +185,10 @@ class ArcActivity : ComponentActivity() {
                 Text("Opens arc:", modifier = Modifier.padding(end = 8.dp))
                 var menu by remember { mutableStateOf(false) }
                 Box {
-                    TextButton(onClick = { menu = true }) {
-                        Text(arcs.firstOrNull { it.id == config.rootArcId }?.name ?: "None")
-                    }
+                    PickerButton(
+                        text = arcs.firstOrNull { it.id == config.rootArcId }?.name ?: "None",
+                        onClick = { menu = true }
+                    )
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                         DropdownMenuItem(
                             text = { Text("None") },
@@ -180,6 +202,19 @@ class ArcActivity : ComponentActivity() {
                         }
                     }
                 }
+            }
+            if (config.rootArcId == null) {
+                Text(
+                    if (arcs.isEmpty()) {
+                        "No arc set — create one below, then pick it here to " +
+                            "get the edge handles."
+                    } else {
+                        "No arc set — the edge handles are hidden until you " +
+                            "pick one above."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
             }
 
             Row(
@@ -286,7 +321,16 @@ class ArcActivity : ComponentActivity() {
                         enabled = name.isNotBlank(),
                         onClick = {
                             newArcDialog = false
-                            scope.launch { repo.addArc(name.trim()) }
+                            lifecycleScope.launch {
+                                val id = repo.addArc(name.trim())
+                                // First arc becomes what the edge handles open,
+                                // so a new arc is never dead on arrival.
+                                if (repo.arcArea.value.rootArcId == null) {
+                                    val updated = repo.arcArea.value.copy(rootArcId = id)
+                                    repo.setArcArea(updated)
+                                    config = updated
+                                }
+                            }
                         }
                     ) { Text("Create") }
                 },
@@ -584,6 +628,7 @@ class ArcActivity : ComponentActivity() {
                         listOfNotNull(appLabelOf(pkg), name ?: shortcutId).joinToString(": ")
                     )
                     actionType = KeyActionType.APP_SHORTCUT
+                    label = shortcut?.third.orEmpty()
                 } else if (intentUri != null) {
                     val targetPkg = try {
                         val parsed = Intent.parseUri(intentUri, 0)
@@ -596,6 +641,7 @@ class ArcActivity : ComponentActivity() {
                         listOfNotNull(appLabelOf(targetPkg), name ?: "Shortcut").joinToString(": ")
                     )
                     actionType = KeyActionType.APP_SHORTCUT
+                    label = shortcut?.third.orEmpty()
                 }
             }
         }
@@ -647,10 +693,12 @@ class ArcActivity : ComponentActivity() {
                         color = MaterialTheme.colorScheme.outline
                     )
                     var menu by remember { mutableStateOf(false) }
-                    Box {
-                        TextButton(onClick = { menu = true }) {
-                            Text(arcs.firstOrNull { it.id == childArcId }?.name ?: "None")
-                        }
+                    Box(modifier = Modifier.padding(top = 4.dp)) {
+                        PickerButton(
+                            text = arcs.firstOrNull { it.id == childArcId }?.name
+                                ?: "None — choose a sub-arc",
+                            onClick = { menu = true }
+                        )
                         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                             DropdownMenuItem(
                                 text = { Text("None") },
@@ -665,11 +713,17 @@ class ArcActivity : ComponentActivity() {
                         }
                     }
 
+                    // Left empty, the label follows whatever the slot points
+                    // at (app, context, action name, sub-arc) — shown here as
+                    // the placeholder so it's clear what will be used.
                     OutlinedTextField(
                         value = label,
                         onValueChange = { label = it },
                         singleLine = true,
-                        label = { Text("Label (optional)") },
+                        label = { Text("Label") },
+                        placeholder = {
+                            Text(effectiveLabel.ifBlank { "Auto from the action" })
+                        },
                         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
                     )
 
@@ -697,7 +751,11 @@ class ArcActivity : ComponentActivity() {
                                 KeyActionType.TASKER -> taskerDialog = true
                                 KeyActionType.OPEN_URL -> urlDialog = true
                                 KeyActionType.SHOW_ARC -> showArcDialog = true
-                                else -> actionType = def.type
+                                // Picking a new target re-derives the label.
+                                else -> {
+                                    actionType = def.type
+                                    label = def.title
+                                }
                             }
                         },
                         modifier = Modifier.height(320.dp)
@@ -770,6 +828,7 @@ class ArcActivity : ComponentActivity() {
                 onPick = { picked ->
                     app = picked
                     actionType = KeyActionType.LAUNCH
+                    label = picked.label
                     appDialog = false
                 },
                 onCancel = { appDialog = false }
@@ -782,6 +841,7 @@ class ArcActivity : ComponentActivity() {
                 onPick = { ctx ->
                     contextId = ctx.id
                     actionType = KeyActionType.CONTEXT
+                    label = ctx.name
                     contextDialog = false
                 },
                 onCancel = { contextDialog = false }
@@ -794,6 +854,7 @@ class ArcActivity : ComponentActivity() {
                 onPick = { task ->
                     taskerTask = task
                     actionType = KeyActionType.TASKER
+                    label = task
                     taskerDialog = false
                 },
                 onCancel = { taskerDialog = false }
@@ -808,6 +869,7 @@ class ArcActivity : ComponentActivity() {
                 onOk = { value ->
                     urlText = value
                     actionType = KeyActionType.OPEN_URL
+                    label = value
                     urlDialog = false
                 },
                 onCancel = { urlDialog = false }
@@ -820,6 +882,7 @@ class ArcActivity : ComponentActivity() {
                 onPick = { a ->
                     showArcId = a.id
                     actionType = KeyActionType.SHOW_ARC
+                    label = a.name
                     showArcDialog = false
                 },
                 onCancel = { showArcDialog = false }
