@@ -122,74 +122,8 @@ import kotlinx.coroutines.withContext
 /** Manage keyboard-shortcut contexts and bindings. */
 class KeyboardShortcutsActivity : ComponentActivity() {
 
-    private data class AppRow(val label: String, val pkg: String, val cls: String)
-
     /** Editor target: which context the binding lives in, and (when editing) the binding. */
     private data class EditorTarget(val contextId: Long?, val existing: KeyBindingEntity?)
-
-    private data class ActionDef(
-        val type: String,
-        val title: String,
-        val icon: ImageVector,
-        val needsConfig: Boolean
-    )
-
-    private data class ActionSection(val title: String, val actions: List<ActionDef>)
-
-    private val actionSections = listOf(
-        ActionSection(
-            "Apps", listOf(
-                ActionDef(KeyActionType.LAUNCH, "Launch app", Icons.Filled.Apps, true),
-                ActionDef(KeyActionType.APP_SHORTCUT, "Launch app shortcut", Icons.Filled.AppShortcut, true),
-                ActionDef(KeyActionType.CONSOLE, "Open console", Icons.Filled.Terminal, false),
-                ActionDef(KeyActionType.SHOW_ARC, "Show launch arc", Icons.Filled.BubbleChart, true)
-            )
-        ),
-        ActionSection(
-            "Contexts", listOf(
-                ActionDef(KeyActionType.CONTEXT, "Activate context", Icons.Filled.Category, true)
-            )
-        ),
-        ActionSection(
-            "Automation & web", listOf(
-                ActionDef(KeyActionType.TASKER, "Execute Tasker task", Icons.Filled.Bolt, true),
-                ActionDef(KeyActionType.OPEN_URL, "Open URL", Icons.Filled.Link, true)
-            )
-        ),
-        ActionSection(
-            "Navigation", listOf(
-                ActionDef(KeyActionType.HOME, "Go home", Icons.Filled.Home, false),
-                ActionDef(KeyActionType.BACK, "Go back", Icons.AutoMirrored.Filled.ArrowBack, false),
-                ActionDef(KeyActionType.RECENTS, "Open recents", Icons.Filled.ViewCarousel, false),
-                ActionDef(KeyActionType.LAST_APP, "Go to last app", Icons.Filled.SwapHoriz, false)
-            )
-        ),
-        ActionSection(
-            "Volume", listOf(
-                ActionDef(KeyActionType.VOLUME_UP, "Volume up", Icons.AutoMirrored.Filled.VolumeUp, false),
-                ActionDef(KeyActionType.VOLUME_DOWN, "Volume down", Icons.AutoMirrored.Filled.VolumeDown, false),
-                ActionDef(KeyActionType.TOGGLE_MUTE, "Toggle mute", Icons.AutoMirrored.Filled.VolumeOff, false),
-                ActionDef(KeyActionType.TOGGLE_MIC, "Toggle mic mute", Icons.Filled.MicOff, false)
-            )
-        ),
-        ActionSection(
-            "Assistant", listOf(
-                ActionDef(KeyActionType.ASSISTANT, "Device assistant", Icons.Filled.Assistant, false),
-                ActionDef(KeyActionType.VOICE_ASSISTANT, "Voice assistant", Icons.Filled.KeyboardVoice, false)
-            )
-        ),
-        ActionSection(
-            "Text & keyboard", listOf(
-                ActionDef(KeyActionType.KEY_ENTER, "Keyboard enter/send", Icons.Filled.KeyboardReturn, false),
-                ActionDef(KeyActionType.COPY, "Copy", Icons.Filled.ContentCopy, false),
-                ActionDef(KeyActionType.CUT, "Cut", Icons.Filled.ContentCut, false),
-                ActionDef(KeyActionType.PASTE, "Paste", Icons.Filled.ContentPaste, false),
-                ActionDef(KeyActionType.SELECT_ALL, "Select all text", Icons.Filled.SelectAll, false)
-            )
-        )
-    )
-
-    private val allActionDefs get() = actionSections.flatMap { it.actions }
 
     /** Emoji choices for a context's activation-flash icon. */
     private val contextIconChoices = listOf(
@@ -588,14 +522,7 @@ class KeyboardShortcutsActivity : ComponentActivity() {
             }
         }
 
-        val apps by produceState(emptyList<AppRow>()) {
-            value = withContext(Dispatchers.IO) {
-                LauncherDatabase.get(this@KeyboardShortcutsActivity).launcherDao().getItems()
-                    .filter { it.kind == ItemKind.APP }
-                    .sortedBy { it.label.lowercase() }
-                    .map { AppRow(it.label, it.packageName, it.className) }
-            }
-        }
+        val apps = rememberInstalledApps()
 
         fun configuredSubtitle(type: String): String? = when (type) {
             KeyActionType.LAUNCH -> selectedApp?.label
@@ -608,7 +535,7 @@ class KeyboardShortcutsActivity : ComponentActivity() {
         }
 
         val canSave = (combo != null || gestureId != null) && actionType.isNotEmpty() &&
-            (allActionDefs.first { it.type == actionType }.needsConfig.not() ||
+            (ActionCatalog.all.first { it.type == actionType }.needsConfig.not() ||
                 configuredSubtitle(actionType) != null)
 
         Column(modifier = Modifier.fillMaxSize().statusBarsPadding().padding(16.dp)) {
@@ -628,7 +555,7 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                         val app = selectedApp
                         val shortcut = selectedShortcut
                         val ctx = selectedContextId
-                        val title = allActionDefs.first { it.type == actionType }.title
+                        val title = ActionCatalog.all.first { it.type == actionType }.title
                         scope.launch {
                             repo.addBinding(
                                 KeyBindingEntity(
@@ -757,77 +684,27 @@ class KeyboardShortcutsActivity : ComponentActivity() {
 
             // The action catalog IS the body: sections of icon rows; tapping a
             // parameterized action opens its config dialog.
-            LazyColumn(modifier = Modifier.weight(1f)) {
-                actionSections.forEach { section ->
-                    item(key = "section:" + section.title) {
-                        Text(
-                            section.title,
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(top = 12.dp, bottom = 4.dp)
-                        )
-                    }
-                    items(section.actions, key = { it.type }) { def ->
-                        val selected = actionType == def.type
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    when (def.type) {
-                                        KeyActionType.LAUNCH -> appDialog = true
-                                        KeyActionType.APP_SHORTCUT -> shortcutPicker.launch(
-                                            Intent(
-                                                this@KeyboardShortcutsActivity,
-                                                blue.steen.categoryshortcutlauncher.fire.PickShortcutActivity::class.java
-                                            )
-                                        )
-                                        KeyActionType.CONTEXT -> contextDialog = true
-                                        KeyActionType.TASKER -> taskerDialog = true
-                                        KeyActionType.OPEN_URL -> argumentDialogFor = def.type
-                                        KeyActionType.SHOW_ARC -> arcDialog = true
-                                        else -> actionType = def.type
-                                    }
-                                }
-                                .then(
-                                    if (selected) Modifier.background(
-                                        MaterialTheme.colorScheme.primaryContainer,
-                                        RoundedCornerShape(8.dp)
-                                    ) else Modifier
-                                )
-                                .padding(vertical = 10.dp, horizontal = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                def.icon,
-                                contentDescription = null,
-                                tint = if (selected) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(24.dp)
+            ActionCatalogList(
+                selectedType = actionType,
+                subtitleFor = { configuredSubtitle(it) },
+                onPick = { def ->
+                    when (def.type) {
+                        KeyActionType.LAUNCH -> appDialog = true
+                        KeyActionType.APP_SHORTCUT -> shortcutPicker.launch(
+                            Intent(
+                                this@KeyboardShortcutsActivity,
+                                blue.steen.categoryshortcutlauncher.fire.PickShortcutActivity::class.java
                             )
-                            Column(modifier = Modifier.weight(1f).padding(start = 16.dp)) {
-                                Text(def.title, style = MaterialTheme.typography.bodyLarge)
-                                val subtitle = if (selected) configuredSubtitle(def.type) else null
-                                if (subtitle != null) {
-                                    Text(
-                                        subtitle,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.outline,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                            if (selected) {
-                                Icon(
-                                    Icons.Filled.Check,
-                                    contentDescription = "Selected",
-                                    tint = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                        }
+                        )
+                        KeyActionType.CONTEXT -> contextDialog = true
+                        KeyActionType.TASKER -> taskerDialog = true
+                        KeyActionType.OPEN_URL -> argumentDialogFor = def.type
+                        KeyActionType.SHOW_ARC -> arcDialog = true
+                        else -> actionType = def.type
                     }
-                }
-            }
+                },
+                modifier = Modifier.weight(1f)
+            )
         }
 
         if (detecting) {
@@ -993,96 +870,6 @@ class KeyboardShortcutsActivity : ComponentActivity() {
         }
     }
 
-    /** Lists Tasker's tasks via its content provider; falls back to freeform. */
-    private fun queryTaskerTasks(): List<String> = try {
-        contentResolver.query(
-            android.net.Uri.parse("content://net.dinglisch.android.tasker/tasks"),
-            null, null, null, null
-        )?.use { cursor ->
-            val nameColumn = cursor.getColumnIndex("name")
-            if (nameColumn == -1) return@use emptyList()
-            buildList {
-                while (cursor.moveToNext()) {
-                    add(cursor.getString(nameColumn))
-                }
-            }
-        } ?: emptyList()
-    } catch (e: Exception) {
-        emptyList()
-    }
-
-    @Composable
-    private fun TaskerTaskDialog(
-        initial: String,
-        onPick: (String) -> Unit,
-        onCancel: () -> Unit
-    ) {
-        val tasks by produceState<List<String>?>(null) {
-            value = withContext(Dispatchers.IO) { queryTaskerTasks().sorted() }
-        }
-        var query by remember { mutableStateOf("") }
-        var freeform by remember { mutableStateOf(initial) }
-
-        AlertDialog(
-            onDismissRequest = onCancel,
-            title = { Text("Execute which Tasker task?") },
-            text = {
-                val loaded = tasks
-                when {
-                    loaded == null -> Text("Loading Tasker tasks…")
-                    loaded.isEmpty() -> Column {
-                        Text(
-                            "Couldn't list Tasker tasks — is Tasker installed with " +
-                                "\"Allow External Access\" enabled (Preferences > Misc)? " +
-                                "You can still type the task name:",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.outline
-                        )
-                        OutlinedTextField(
-                            value = freeform,
-                            onValueChange = { freeform = it },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                            placeholder = { Text("Task name") }
-                        )
-                    }
-                    else -> Column {
-                        OutlinedTextField(
-                            value = query,
-                            onValueChange = { query = it },
-                            modifier = Modifier.fillMaxWidth(),
-                            singleLine = true,
-                            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                            placeholder = { Text("Search tasks") }
-                        )
-                        val filtered = loaded.filter { it.contains(query.trim(), ignoreCase = true) }
-                        LazyColumn(modifier = Modifier.height(360.dp).padding(top = 8.dp)) {
-                            items(filtered, key = { it }) { task ->
-                                Text(
-                                    task,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { onPick(task) }
-                                        .padding(vertical = 12.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                if (tasks?.isEmpty() == true) {
-                    TextButton(
-                        enabled = freeform.isNotBlank(),
-                        onClick = { onPick(freeform.trim()) }
-                    ) { Text("OK") }
-                }
-            },
-            dismissButton = { TextButton(onClick = onCancel) { Text("Cancel") } }
-        )
-    }
-
     /** A context's icon (emoji or custom image) followed by its name. */
     @Composable
     private fun ContextLabel(
@@ -1245,39 +1032,6 @@ class KeyboardShortcutsActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun AppPickDialog(
-        apps: List<AppRow>,
-        onPick: (AppRow) -> Unit,
-        onCancel: () -> Unit
-    ) {
-        var query by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = onCancel,
-            title = { Text("Launch which app?") },
-            text = {
-                Column {
-                    OutlinedTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                        placeholder = { Text("Search apps") }
-                    )
-                    val filtered = apps.filter { it.label.contains(query.trim(), ignoreCase = true) }
-                    LazyColumn(modifier = Modifier.height(400.dp).padding(top = 8.dp)) {
-                        items(filtered, key = { it.pkg + "/" + it.cls }) { app ->
-                            AppPickRow(app = app, selected = false, onClick = { onPick(app) })
-                        }
-                    }
-                }
-            },
-            confirmButton = {},
-            dismissButton = { TextButton(onClick = onCancel) { Text("Cancel") } }
-        )
-    }
-
-    @Composable
     private fun DetectKeysDialog(onDetected: (Int, Int) -> Unit, onCancel: () -> Unit) {
         val captureFocus = remember { FocusRequester() }
         // While this modal is open the accessibility service stops filtering
@@ -1335,38 +1089,4 @@ class KeyboardShortcutsActivity : ComponentActivity() {
         )
     }
 
-    @Composable
-    private fun AppPickRow(app: AppRow, selected: Boolean, onClick: () -> Unit) {
-        val icon by produceState<ImageBitmap?>(null, app.pkg, app.cls) {
-            value = withContext(Dispatchers.IO) {
-                LauncherRepository.get(this@KeyboardShortcutsActivity).inventory.appIcon(app.pkg, app.cls)
-            }
-        }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable(onClick = onClick)
-                .then(
-                    if (selected) Modifier.background(
-                        MaterialTheme.colorScheme.primaryContainer,
-                        RoundedCornerShape(8.dp)
-                    ) else Modifier
-                )
-                .padding(vertical = 8.dp, horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            val bmp = icon
-            if (bmp != null) {
-                Image(bitmap = bmp, contentDescription = null, modifier = Modifier.size(40.dp))
-            } else {
-                Box(modifier = Modifier.size(40.dp))
-            }
-            Text(
-                app.label,
-                modifier = Modifier.padding(start = 16.dp),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
 }

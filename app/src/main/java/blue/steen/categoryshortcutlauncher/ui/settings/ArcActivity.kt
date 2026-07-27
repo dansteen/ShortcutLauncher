@@ -3,7 +3,9 @@ package blue.steen.categoryshortcutlauncher.ui.settings
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -65,11 +67,21 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
 import blue.steen.categoryshortcutlauncher.data.ItemKind
 import blue.steen.categoryshortcutlauncher.data.LauncherDatabase
+import blue.steen.categoryshortcutlauncher.fire.FireShortcutActivity
+import blue.steen.categoryshortcutlauncher.keys.ActionCatalog
+import blue.steen.categoryshortcutlauncher.keys.ActionCatalogList
+import blue.steen.categoryshortcutlauncher.keys.AppPickDialog
+import blue.steen.categoryshortcutlauncher.keys.AppRow
 import blue.steen.categoryshortcutlauncher.keys.ArcEntity
 import blue.steen.categoryshortcutlauncher.keys.ArcItemEntity
 import blue.steen.categoryshortcutlauncher.keys.ArcOverlayController
+import blue.steen.categoryshortcutlauncher.keys.ArcPickDialog
+import blue.steen.categoryshortcutlauncher.keys.ContextPickDialog
 import blue.steen.categoryshortcutlauncher.keys.KeyActionType
 import blue.steen.categoryshortcutlauncher.keys.KeyShortcutRepository
+import blue.steen.categoryshortcutlauncher.keys.TaskerTaskDialog
+import blue.steen.categoryshortcutlauncher.keys.TextArgumentDialog
+import blue.steen.categoryshortcutlauncher.keys.rememberInstalledApps
 import blue.steen.categoryshortcutlauncher.ui.SettingsTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -82,8 +94,6 @@ import kotlinx.coroutines.withContext
  * mirrors the runtime radial menu.
  */
 class ArcActivity : ComponentActivity() {
-
-    private data class AppRow(val label: String, val pkg: String, val cls: String)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -491,9 +501,9 @@ class ArcActivity : ComponentActivity() {
     }
 
     /**
-     * Configures one slot: pick an app to launch and/or a child arc. (v1
-     * covers the common cases — launch an app, open a sub-arc, or both;
-     * the full action catalog can follow.)
+     * Configures one slot: any action from the shared catalog and/or a child
+     * arc. With a child arc the action fires on entry (no lift) and the arc
+     * recenters; without one it fires on finger lift.
      */
     @Composable
     private fun SlotActionDialog(
@@ -504,8 +514,10 @@ class ArcActivity : ComponentActivity() {
         arcs: List<ArcEntity>,
         onDone: () -> Unit
     ) {
-        val scope = rememberCoroutineScope()
-        var appPick by remember { mutableStateOf(false) }
+        val contexts by repo.observeContexts().collectAsState(emptyList())
+        val apps = rememberInstalledApps()
+
+        var actionType by remember { mutableStateOf(existing?.actionType) }
         var app by remember {
             mutableStateOf(
                 existing?.takeIf { it.actionType == KeyActionType.LAUNCH }?.let {
@@ -513,36 +525,124 @@ class ArcActivity : ComponentActivity() {
                 }
             )
         }
+        // App shortcut: (package, shortcut id or intent URI, display label).
+        var shortcut by remember {
+            mutableStateOf(
+                existing?.takeIf { it.actionType == KeyActionType.APP_SHORTCUT }?.let {
+                    Triple(it.targetPackage ?: "", it.argument ?: "", it.label)
+                }
+            )
+        }
+        var contextId by remember { mutableStateOf(existing?.targetContextId) }
+        var taskerTask by remember {
+            mutableStateOf(existing?.takeIf { it.actionType == KeyActionType.TASKER }?.argument ?: "")
+        }
+        var urlText by remember {
+            mutableStateOf(existing?.takeIf { it.actionType == KeyActionType.OPEN_URL }?.argument ?: "")
+        }
+        var showArcId by remember {
+            mutableStateOf(
+                existing?.takeIf { it.actionType == KeyActionType.SHOW_ARC }?.argument?.toLongOrNull()
+            )
+        }
         var childArcId by remember { mutableStateOf(existing?.childArcId) }
         var label by remember { mutableStateOf(existing?.label ?: "") }
 
+        var appDialog by remember { mutableStateOf(false) }
+        var contextDialog by remember { mutableStateOf(false) }
+        var taskerDialog by remember { mutableStateOf(false) }
+        var urlDialog by remember { mutableStateOf(false) }
+        var showArcDialog by remember { mutableStateOf(false) }
+
+        // Reuses the same picker exposed to other apps; its result carries
+        // either package + shortcut id, or a configured shortcut's intent URI.
+        val shortcutPicker = rememberLauncherForActivityResult(
+            ActivityResultContracts.StartActivityForResult()
+        ) { result ->
+            val data = result.data
+            if (result.resultCode == RESULT_OK && data != null) {
+                @Suppress("DEPRECATION")
+                val fireIntent = data.getParcelableExtra<Intent>(Intent.EXTRA_SHORTCUT_INTENT)
+                val pkg = fireIntent?.getStringExtra(FireShortcutActivity.EXTRA_PACKAGE)
+                val shortcutId = fireIntent?.getStringExtra(FireShortcutActivity.EXTRA_SHORTCUT_ID)
+                val intentUri = fireIntent?.getStringExtra(
+                    FireShortcutActivity.EXTRA_SHORTCUT_INTENT_URI
+                )
+                val name = data.getStringExtra(Intent.EXTRA_SHORTCUT_NAME) ?: shortcutId
+                fun appLabelOf(packageName: String?): String? = packageName?.let {
+                    try {
+                        packageManager.getApplicationLabel(
+                            packageManager.getApplicationInfo(it, 0)
+                        ).toString()
+                    } catch (e: Exception) {
+                        null
+                    }
+                }
+                if (pkg != null && shortcutId != null) {
+                    shortcut = Triple(
+                        pkg, shortcutId,
+                        listOfNotNull(appLabelOf(pkg), name ?: shortcutId).joinToString(": ")
+                    )
+                    actionType = KeyActionType.APP_SHORTCUT
+                } else if (intentUri != null) {
+                    val targetPkg = try {
+                        val parsed = Intent.parseUri(intentUri, 0)
+                        parsed.`package` ?: parsed.component?.packageName
+                    } catch (e: Exception) {
+                        null
+                    }
+                    shortcut = Triple(
+                        "", intentUri,
+                        listOfNotNull(appLabelOf(targetPkg), name ?: "Shortcut").joinToString(": ")
+                    )
+                    actionType = KeyActionType.APP_SHORTCUT
+                }
+            }
+        }
+
+        fun configuredSubtitle(type: String): String? = when (type) {
+            KeyActionType.LAUNCH -> app?.label
+            KeyActionType.APP_SHORTCUT -> shortcut?.third
+            KeyActionType.CONTEXT -> contexts.firstOrNull { it.id == contextId }?.name
+            KeyActionType.TASKER -> taskerTask.takeIf { it.isNotBlank() }
+            KeyActionType.OPEN_URL -> urlText.takeIf { it.isNotBlank() }
+            KeyActionType.SHOW_ARC -> arcs.firstOrNull { it.id == showArcId }?.name
+            else -> null
+        }
+
+        val actionConfigured = actionType?.let { type ->
+            ActionCatalog.defFor(type)?.needsConfig?.not() == true || configuredSubtitle(type) != null
+        } ?: false
+
+        val derivedLabel = when (actionType) {
+            KeyActionType.LAUNCH -> app?.label
+            KeyActionType.APP_SHORTCUT -> shortcut?.third
+            KeyActionType.CONTEXT -> contexts.firstOrNull { it.id == contextId }?.name
+            KeyActionType.TASKER -> taskerTask.takeIf { it.isNotBlank() }
+            KeyActionType.OPEN_URL -> urlText.takeIf { it.isNotBlank() }
+            KeyActionType.SHOW_ARC -> arcs.firstOrNull { it.id == showArcId }?.name
+            null -> null
+            else -> ActionCatalog.titleFor(actionType)
+        }
         val effectiveLabel = when {
             label.isNotBlank() -> label
-            app != null -> app!!.label
+            derivedLabel != null -> derivedLabel
             childArcId != null -> arcs.firstOrNull { it.id == childArcId }?.name ?: "Arc"
             else -> ""
         }
-        val canSave = app != null || childArcId != null
+        // A slot needs somewhere to go: an action, a sub-arc, or both.
+        val canSave = actionConfigured || childArcId != null
 
         AlertDialog(
             onDismissRequest = onDone,
             title = { Text("Slot ${ArcOverlayController.SLOT_NAMES[slot]}") },
             text = {
-                Column {
-                    Text("Launch app", style = MaterialTheme.typography.titleSmall)
-                    TextButton(onClick = { appPick = true }) {
-                        Text(app?.label ?: "Choose app…")
-                    }
-                    if (app != null) {
-                        TextButton(onClick = { app = null }) { Text("Clear app") }
-                    }
-
-                    Spacer(modifier = Modifier.padding(top = 4.dp))
+                Column(modifier = Modifier.width(420.dp)) {
                     Text("Sub-arc", style = MaterialTheme.typography.titleSmall)
                     Text(
                         "If set, sliding here opens the sub-arc (and runs the " +
-                            "app immediately, if one is set). Otherwise the app " +
-                            "runs on finger lift.",
+                            "action immediately, if one is set). Otherwise the " +
+                            "action runs on finger lift.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.outline
                     )
@@ -570,7 +670,37 @@ class ArcActivity : ComponentActivity() {
                         onValueChange = { label = it },
                         singleLine = true,
                         label = { Text("Label (optional)") },
-                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                    )
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Action", style = MaterialTheme.typography.titleSmall)
+                        Spacer(modifier = Modifier.weight(1f))
+                        if (actionType != null) {
+                            TextButton(onClick = { actionType = null }) { Text("Clear") }
+                        }
+                    }
+                    ActionCatalogList(
+                        selectedType = actionType,
+                        subtitleFor = { configuredSubtitle(it) },
+                        onPick = { def ->
+                            when (def.type) {
+                                KeyActionType.LAUNCH -> appDialog = true
+                                KeyActionType.APP_SHORTCUT -> shortcutPicker.launch(
+                                    Intent(
+                                        this@ArcActivity,
+                                        blue.steen.categoryshortcutlauncher.fire.PickShortcutActivity::class.java
+                                    )
+                                )
+                                KeyActionType.CONTEXT -> contextDialog = true
+                                KeyActionType.TASKER -> taskerDialog = true
+                                KeyActionType.OPEN_URL -> urlDialog = true
+                                KeyActionType.SHOW_ARC -> showArcDialog = true
+                                else -> actionType = def.type
+                            }
+                        },
+                        modifier = Modifier.height(320.dp)
                     )
                 }
             },
@@ -588,21 +718,39 @@ class ArcActivity : ComponentActivity() {
                     TextButton(
                         enabled = canSave,
                         onClick = {
+                            val type = actionType?.takeIf { actionConfigured }
                             val selectedApp = app
+                            val selectedShortcut = shortcut
                             lifecycleScope.launch {
                                 repo.putArcItem(
                                     ArcItemEntity(
                                         id = existing?.id ?: 0,
                                         arcId = arcId,
                                         slot = slot,
-                                        actionType = if (selectedApp != null) {
-                                            KeyActionType.LAUNCH
+                                        actionType = type,
+                                        targetPackage = when (type) {
+                                            KeyActionType.LAUNCH -> selectedApp?.pkg
+                                            KeyActionType.APP_SHORTCUT ->
+                                                selectedShortcut?.first?.ifEmpty { null }
+                                            else -> null
+                                        },
+                                        targetClass = if (type == KeyActionType.LAUNCH) {
+                                            selectedApp?.cls
                                         } else {
                                             null
                                         },
-                                        targetPackage = selectedApp?.pkg,
-                                        targetClass = selectedApp?.cls,
-                                        targetContextId = null,
+                                        targetContextId = if (type == KeyActionType.CONTEXT) {
+                                            contextId
+                                        } else {
+                                            null
+                                        },
+                                        argument = when (type) {
+                                            KeyActionType.APP_SHORTCUT -> selectedShortcut?.second
+                                            KeyActionType.TASKER -> taskerTask.trim()
+                                            KeyActionType.OPEN_URL -> urlText.trim()
+                                            KeyActionType.SHOW_ARC -> showArcId?.toString()
+                                            else -> null
+                                        },
                                         label = effectiveLabel,
                                         childArcId = childArcId
                                     )
@@ -616,58 +764,67 @@ class ArcActivity : ComponentActivity() {
             dismissButton = { TextButton(onClick = onDone) { Text("Cancel") } }
         )
 
-        if (appPick) {
+        if (appDialog) {
             AppPickDialog(
+                apps = apps,
                 onPick = { picked ->
                     app = picked
-                    if (label.isBlank()) label = picked.label
-                    appPick = false
+                    actionType = KeyActionType.LAUNCH
+                    appDialog = false
                 },
-                onCancel = { appPick = false }
+                onCancel = { appDialog = false }
+            )
+        }
+
+        if (contextDialog) {
+            ContextPickDialog(
+                contexts = contexts,
+                onPick = { ctx ->
+                    contextId = ctx.id
+                    actionType = KeyActionType.CONTEXT
+                    contextDialog = false
+                },
+                onCancel = { contextDialog = false }
+            )
+        }
+
+        if (taskerDialog) {
+            TaskerTaskDialog(
+                initial = taskerTask,
+                onPick = { task ->
+                    taskerTask = task
+                    actionType = KeyActionType.TASKER
+                    taskerDialog = false
+                },
+                onCancel = { taskerDialog = false }
+            )
+        }
+
+        if (urlDialog) {
+            TextArgumentDialog(
+                title = "URL",
+                initial = urlText,
+                placeholder = "https://example.com",
+                onOk = { value ->
+                    urlText = value
+                    actionType = KeyActionType.OPEN_URL
+                    urlDialog = false
+                },
+                onCancel = { urlDialog = false }
+            )
+        }
+
+        if (showArcDialog) {
+            ArcPickDialog(
+                arcs = arcs,
+                onPick = { a ->
+                    showArcId = a.id
+                    actionType = KeyActionType.SHOW_ARC
+                    showArcDialog = false
+                },
+                onCancel = { showArcDialog = false }
             )
         }
     }
 
-    @Composable
-    private fun AppPickDialog(onPick: (AppRow) -> Unit, onCancel: () -> Unit) {
-        val apps by androidx.compose.runtime.produceState(emptyList<AppRow>()) {
-            value = withContext(Dispatchers.IO) {
-                LauncherDatabase.get(this@ArcActivity).launcherDao().getItems()
-                    .filter { it.kind == ItemKind.APP }
-                    .sortedBy { it.label.lowercase() }
-                    .map { AppRow(it.label, it.packageName, it.className) }
-            }
-        }
-        var query by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = onCancel,
-            title = { Text("Launch which app?") },
-            text = {
-                Column {
-                    OutlinedTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        singleLine = true,
-                        label = { Text("Search") },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    val filtered = apps.filter { it.label.contains(query.trim(), ignoreCase = true) }
-                    LazyColumn(modifier = Modifier.padding(top = 8.dp).size(width = 320.dp, height = 360.dp)) {
-                        items(filtered, key = { it.pkg + "/" + it.cls }) { row ->
-                            Text(
-                                row.label,
-                                style = MaterialTheme.typography.bodyLarge,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { onPick(row) }
-                                    .padding(vertical = 12.dp)
-                            )
-                        }
-                    }
-                }
-            },
-            confirmButton = {},
-            dismissButton = { TextButton(onClick = onCancel) { Text("Cancel") } }
-        )
-    }
 }
