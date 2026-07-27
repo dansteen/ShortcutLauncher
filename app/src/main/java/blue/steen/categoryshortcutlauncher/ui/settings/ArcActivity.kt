@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -309,14 +310,18 @@ class ArcActivity : ComponentActivity() {
                 modifier = Modifier.padding(bottom = 12.dp)
             )
 
-            // Compass grid: N top, going clockwise; center is empty.
+            // Compass grid: N top, going clockwise; center is empty. Width
+            // is capped so the square cells keep the whole compass on screen.
             val grid = listOf(
                 listOf(7, 0, 1),
                 listOf(6, -1, 2),
                 listOf(5, 4, 3)
             )
             Column(
-                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                modifier = Modifier
+                    .widthIn(max = 460.dp)
+                    .align(Alignment.CenterHorizontally)
+                    .padding(bottom = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 grid.forEach { row ->
