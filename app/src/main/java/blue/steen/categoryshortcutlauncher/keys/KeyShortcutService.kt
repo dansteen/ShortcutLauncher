@@ -19,15 +19,19 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Process
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.ImageView
 import android.widget.TextView
 import android.widget.Toast
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -462,6 +466,8 @@ class KeyShortcutService : AccessibilityService() {
      * The floating activator: a small circle anywhere on screen. A drag
      * starting on it opens the root arc centered on the icon — same
      * interaction as the edge strips, but reachable without an edge.
+     * Long-pressing (holding still) instead picks the icon up: it follows
+     * the finger and its resting spot is saved on release.
      */
     @SuppressLint("ClickableViewAccessibility")
     private fun addArcFloatIcon(
@@ -490,25 +496,72 @@ class KeyShortcutService : AccessibilityService() {
             x = (metrics.widthPixels - size) * config.floatXPercent / 100
             y = (metrics.heightPixels - size) * config.floatYPercent / 100
         }
+        var downX = 0f
+        var downY = 0f
+        var moveMode = false
+        var longPressArmed = false
+        val slop = ViewConfiguration.get(this).scaledTouchSlop
+        val enterMoveMode = Runnable {
+            longPressArmed = false
+            moveMode = true
+            // The arc that opened on DOWN gives way to carrying the icon.
+            arcController?.endDrag(fire = false)
+            icon.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        }
         icon.setOnTouchListener { _, event ->
             val controller = arcController ?: return@setOnTouchListener false
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    downX = event.rawX
+                    downY = event.rawY
+                    moveMode = false
+                    longPressArmed = true
+                    icon.postDelayed(enterMoveMode, ViewConfiguration.getLongPressTimeout().toLong())
                     controller.beginFloatDrag(
                         params.x + size / 2f, params.y + size / 2f, rootArcId
                     )
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    controller.dragMove(event.rawX, event.rawY)
+                    if (moveMode) {
+                        val m = resources.displayMetrics
+                        params.x = (event.rawX - size / 2f).toInt()
+                            .coerceIn(0, maxOf(0, m.widthPixels - size))
+                        params.y = (event.rawY - size / 2f).toInt()
+                            .coerceIn(0, maxOf(0, m.heightPixels - size))
+                        runCatching { windowManager.updateViewLayout(icon, params) }
+                    } else {
+                        if (longPressArmed &&
+                            (abs(event.rawX - downX) > slop || abs(event.rawY - downY) > slop)
+                        ) {
+                            // A real drag: this is an arc gesture, not a hold.
+                            longPressArmed = false
+                            icon.removeCallbacks(enterMoveMode)
+                        }
+                        controller.dragMove(event.rawX, event.rawY)
+                    }
                     true
                 }
                 MotionEvent.ACTION_UP -> {
-                    controller.endDrag(fire = true)
+                    icon.removeCallbacks(enterMoveMode)
+                    longPressArmed = false
+                    if (moveMode) {
+                        moveMode = false
+                        saveFloatIconPosition(params, size)
+                    } else {
+                        controller.endDrag(fire = true)
+                    }
                     true
                 }
                 MotionEvent.ACTION_CANCEL -> {
-                    controller.endDrag(fire = false)
+                    icon.removeCallbacks(enterMoveMode)
+                    longPressArmed = false
+                    if (moveMode) {
+                        moveMode = false
+                        saveFloatIconPosition(params, size)
+                    } else {
+                        controller.endDrag(fire = false)
+                    }
                     true
                 }
                 else -> false
@@ -520,6 +573,22 @@ class KeyShortcutService : AccessibilityService() {
             return
         }
         arcFloatIcon = icon
+    }
+
+    /**
+     * Persists where a carried icon was dropped (as screen percentages, so
+     * it survives rotation). Setting the config re-applies the overlays.
+     */
+    private fun saveFloatIconPosition(params: WindowManager.LayoutParams, size: Int) {
+        val metrics = resources.displayMetrics
+        val xPct = (params.x * 100f / maxOf(1, metrics.widthPixels - size))
+            .roundToInt().coerceIn(0, 100)
+        val yPct = (params.y * 100f / maxOf(1, metrics.heightPixels - size))
+            .roundToInt().coerceIn(0, 100)
+        val repo = KeyShortcutRepository.get(this)
+        repo.setArcArea(
+            repo.arcArea.value.copy(floatXPercent = xPct, floatYPercent = yPct)
+        )
     }
 
     @SuppressLint("ClickableViewAccessibility")

@@ -252,7 +252,8 @@ class ArcActivity : ComponentActivity() {
                             Text("Floating icon")
                             Text(
                                 "A button anywhere on screen — drag from it to " +
-                                    "open the arc, no edge needed.",
+                                    "open the arc, no edge needed. Long-press " +
+                                    "the icon to move it.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.outline
                             )
@@ -260,20 +261,6 @@ class ArcActivity : ComponentActivity() {
                         Switch(
                             checked = config.floatingIcon,
                             onCheckedChange = { update(config.copy(floatingIcon = it)) }
-                        )
-                    }
-                    if (config.floatingIcon) {
-                        SliderGrid(
-                            specs = listOf(
-                                SliderSpec(
-                                    "Across — ${config.floatXPercent}%",
-                                    config.floatXPercent.toFloat(), 0f..100f
-                                ) { update(config.copy(floatXPercent = it.toInt())) },
-                                SliderSpec(
-                                    "Down — ${config.floatYPercent}%",
-                                    config.floatYPercent.toFloat(), 0f..100f
-                                ) { update(config.copy(floatYPercent = it.toInt())) }
-                            )
                         )
                     }
 

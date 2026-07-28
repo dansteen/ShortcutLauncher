@@ -32,6 +32,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -102,7 +103,8 @@ fun ArcSlotCompass(
 ) {
     val order = intArrayOf(0, 7, 6, 5, 4) // N, NW, W, SW, S
     BoxWithConstraints(modifier = modifier) {
-        val cellBase = 96.dp
+        // Runtime pill diameter (2 × 38dp), so the preview is the real thing.
+        val cellBase = 76.dp
         val margin = 4.dp
         val naturalWidth = radiusDp.dp + cellBase + margin * 2 + startDistanceDp.dp
         val naturalHeight = radiusDp.dp * 2 + cellBase + margin * 2
@@ -168,6 +170,11 @@ fun ArcSlotCompass(
     }
 }
 
+/**
+ * One compass slot, drawn as the pill will actually appear at runtime:
+ * white pill, icon above the label, a second ring on containers. Empty
+ * slots are a ghost outline with a + so they read as "assignable".
+ */
 @Composable
 private fun ArcSlotCell(
     slot: Int,
@@ -175,48 +182,54 @@ private fun ArcSlotCell(
     iconSize: Dp,
     onClick: () -> Unit
 ) {
-    Column(
+    if (display == null) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clickable(onClick = onClick)
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                Icons.Filled.Add,
+                contentDescription = "Add to ${SLOT_ARROWS[slot]}",
+                tint = MaterialTheme.colorScheme.outlineVariant
+            )
+        }
+        return
+    }
+    // The runtime overlay's palette, verbatim (ArcOverlayController.ArcView).
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .clickable(onClick = onClick)
-            .border(
-                1.dp,
-                MaterialTheme.colorScheme.outlineVariant,
-                CircleShape
-            )
-            .background(
-                if (display != null) MaterialTheme.colorScheme.primaryContainer
-                else MaterialTheme.colorScheme.surface,
-                CircleShape
-            )
-            .padding(6.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
+            .background(Color(0xF7FFFFFF), CircleShape)
+            .border(1.dp, Color(0x33000000), CircleShape)
     ) {
-        // The direction is the primary information: big and bold.
-        Text(
-            SLOT_ARROWS[slot],
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurface
-        )
-        if (display != null) {
-            ArcSlotIcon(display, iconSize)
-            display.childArcName?.let { name ->
+        if (display.childArcName != null) {
+            // Containers get a second ring: "there's more behind this".
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .padding(3.dp)
+                    .border(2.dp, Color(0xC06750A4), CircleShape)
+            )
+        }
+        Column(
+            modifier = Modifier.matchParentSize().padding(4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            ArcSlotIcon(display, iconSize, labelFallback = false)
+            if (display.label.isNotBlank()) {
                 Text(
-                    "→ $name",
+                    display.label,
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
+                    color = Color(0xFF1D1B20),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
-        } else {
-            Icon(
-                Icons.Filled.Add,
-                contentDescription = "Add",
-                tint = MaterialTheme.colorScheme.outlineVariant
-            )
         }
     }
 }
@@ -227,7 +240,11 @@ private fun ArcSlotCell(
  * label text as a last resort.
  */
 @Composable
-private fun ArcSlotIcon(display: ArcSlotDisplay, iconSize: Dp = 30.dp) {
+private fun ArcSlotIcon(
+    display: ArcSlotDisplay,
+    iconSize: Dp = 30.dp,
+    labelFallback: Boolean = true
+) {
     val binding = display.binding
     val context = LocalContext.current
     val pkg = binding?.targetPackage
@@ -248,7 +265,7 @@ private fun ArcSlotIcon(display: ArcSlotDisplay, iconSize: Dp = 30.dp) {
                         contentDescription = display.label,
                         modifier = Modifier.size(iconSize).clip(CircleShape)
                     )
-                } else {
+                } else if (labelFallback) {
                     ArcSlotFallbackLabel(display.label)
                 }
             } else {
@@ -272,7 +289,7 @@ private fun ArcSlotIcon(display: ArcSlotDisplay, iconSize: Dp = 30.dp) {
                     contentDescription = display.label,
                     modifier = Modifier.size(iconSize)
                 )
-            } else {
+            } else if (labelFallback) {
                 ArcSlotFallbackLabel(display.label)
             }
         }
@@ -283,13 +300,14 @@ private fun ArcSlotIcon(display: ArcSlotDisplay, iconSize: Dp = 30.dp) {
                     vector,
                     contentDescription = display.label,
                     modifier = Modifier.size(iconSize - 2.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    // Fixed dark: it sits on the pill's white, in any theme.
+                    tint = Color(0xFF49454F)
                 )
-            } else {
+            } else if (labelFallback) {
                 ArcSlotFallbackLabel(display.label)
             }
         }
-        display.label.isNotBlank() && display.childArcName == null ->
+        labelFallback && display.label.isNotBlank() && display.childArcName == null ->
             ArcSlotFallbackLabel(display.label)
     }
 }
