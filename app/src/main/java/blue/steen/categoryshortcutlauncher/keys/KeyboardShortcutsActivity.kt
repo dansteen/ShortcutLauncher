@@ -69,6 +69,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.lifecycleScope
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -116,6 +117,7 @@ import blue.steen.categoryshortcutlauncher.data.LauncherDatabase
 import blue.steen.categoryshortcutlauncher.data.LauncherRepository
 import blue.steen.categoryshortcutlauncher.ui.SettingsTheme
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -193,9 +195,12 @@ class KeyboardShortcutsActivity : ComponentActivity() {
         val contexts by repo.observeContexts().collectAsState(emptyList())
         val bindings by repo.observeBindings().collectAsState(emptyList())
         val gestures by repo.observeGestures().collectAsState(emptyList())
+        val arcItems by repo.observeArcItems().collectAsState(emptyList())
+        val allArcs by repo.observeArcs().collectAsState(emptyList())
         val activeId by repo.activeContextId.collectAsState()
         val enabled = rememberServiceEnabled()
         val gestureStrokes = remember(gestures) { gestures.associate { it.id to it.stroke } }
+        val arcNames = remember(allArcs) { allArcs.associate { it.id to it.name } }
 
         var addContextDialog by remember { mutableStateOf(false) }
         var editContext by remember { mutableStateOf<KeyContextEntity?>(null) }
@@ -296,20 +301,34 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                             .padding(vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.weight(0.4f)
-                        ) {
-                            gestureStrokes[binding.gestureId]?.let {
-                                GestureThumbnail(it, size = 26.dp)
-                                Spacer(modifier = Modifier.width(8.dp))
+                        // The trigger cell mirrors the editor's Triggers
+                        // section: key combo, gesture glyph, arc memberships.
+                        val inArcs = arcItems.filter { it.bindingId == binding.id }
+                        Column(modifier = Modifier.weight(0.4f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                gestureStrokes[binding.gestureId]?.let {
+                                    GestureThumbnail(it, size = 26.dp)
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                }
+                                Text(
+                                    binding.keyCode?.let {
+                                        KeyShortcutRepository.comboLabel(it, binding.metaMask ?: 0)
+                                    } ?: when {
+                                        binding.gestureId != null -> "Gesture"
+                                        inArcs.isNotEmpty() -> "Arc"
+                                        else -> "No trigger"
+                                    },
+                                    style = MaterialTheme.typography.bodyLarge
+                                )
                             }
-                            Text(
-                                binding.keyCode?.let {
-                                    KeyShortcutRepository.comboLabel(it, binding.metaMask ?: 0)
-                                } ?: if (binding.gestureId != null) "Gesture" else "No trigger",
-                                style = MaterialTheme.typography.bodyLarge
-                            )
+                            inArcs.forEach { item ->
+                                Text(
+                                    "◠ ${arcNames[item.arcId] ?: "Arc"} · " +
+                                        ArcOverlayController.SLOT_NAMES[item.slot],
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
                         }
                         Text(
                             (if (binding.actionType == KeyActionType.CONTEXT) "Activate " else "") + binding.label,
@@ -468,8 +487,26 @@ class KeyboardShortcutsActivity : ComponentActivity() {
             )
         }
         val arcs by repo.observeArcs().collectAsState(emptyList())
+        val arcItems by repo.observeArcItems().collectAsState(emptyList())
+        val allBindings by repo.observeBindings().collectAsState(emptyList())
         var editorContextId by remember { mutableStateOf(target.contextId) }
         var detecting by remember { mutableStateOf(false) }
+
+        // Arc memberships are a trigger too, but they live arc-side
+        // (arc_items), so they're edited as a local (arcId, slot) list and
+        // diffed against the DB snapshot on save.
+        var originalArcRefs by remember { mutableStateOf(listOf<Pair<Long, Int>>()) }
+        var arcRefs by remember { mutableStateOf(listOf<Pair<Long, Int>>()) }
+        var addingToArc by remember { mutableStateOf(false) }
+        LaunchedEffect(existing?.id) {
+            if (existing != null) {
+                val refs = repo.observeArcItems().first()
+                    .filter { it.bindingId == existing.id }
+                    .map { it.arcId to it.slot }
+                originalArcRefs = refs
+                arcRefs = refs
+            }
+        }
 
         var appDialog by remember { mutableStateOf(false) }
         var contextDialog by remember { mutableStateOf(false) }
@@ -534,7 +571,8 @@ class KeyboardShortcutsActivity : ComponentActivity() {
             else -> null
         }
 
-        val canSave = (combo != null || gestureId != null) && actionType.isNotEmpty() &&
+        val canSave = (combo != null || gestureId != null || arcRefs.isNotEmpty()) &&
+            actionType.isNotEmpty() &&
             (ActionCatalog.all.first { it.type == actionType }.needsConfig.not() ||
                 configuredSubtitle(actionType) != null)
 
@@ -556,8 +594,13 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                         val shortcut = selectedShortcut
                         val ctx = selectedContextId
                         val title = ActionCatalog.all.first { it.type == actionType }.title
-                        scope.launch {
-                            repo.addBinding(
+                        val removedArcRefs = originalArcRefs - arcRefs.toSet()
+                        val addedArcRefs = arcRefs - originalArcRefs.toSet()
+                        // Persist on the activity scope: onDone() disposes this
+                        // screen, which would cancel a screen-scoped launch
+                        // mid-write.
+                        lifecycleScope.launch {
+                            val savedId = repo.addBinding(
                                 KeyBindingEntity(
                                     id = existing?.id ?: 0,
                                     contextId = editorContextId,
@@ -592,6 +635,13 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                                     }
                                 )
                             )
+                            val id = existing?.id ?: savedId
+                            removedArcRefs.forEach { (arcId, slot) ->
+                                repo.removeBindingFromArcSlot(arcId, slot, id)
+                            }
+                            addedArcRefs.forEach { (arcId, slot) ->
+                                repo.placeBindingInArc(arcId, slot, id)
+                            }
                         }
                         onDone()
                     }
@@ -655,6 +705,43 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                     TextButton(onClick = { gestureId = null }) { Text("Clear") }
                 }
             }
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(onClick = { addingToArc = true }) { Text("Add to arc") }
+                Spacer(modifier = Modifier.width(12.dp))
+                if (arcRefs.isEmpty()) {
+                    Text(
+                        "Not in any arc",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.outline,
+                        modifier = Modifier.weight(1f)
+                    )
+                } else {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState())
+                    ) {
+                        arcRefs.forEach { ref ->
+                            val (refArcId, refSlot) = ref
+                            Text(
+                                "◠ ${arcs.firstOrNull { it.id == refArcId }?.name ?: "Arc"} · " +
+                                    ArcOverlayController.SLOT_NAMES[refSlot],
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            IconButton(onClick = { arcRefs = arcRefs - ref }) {
+                                Icon(
+                                    Icons.Filled.Close,
+                                    contentDescription = "Remove from arc",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
 
             // Where the binding lives: global or inside a context.
             Row(
@@ -714,6 +801,87 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                     detecting = false
                 },
                 onCancel = { detecting = false }
+            )
+        }
+
+        if (addingToArc) {
+            var chosenArc by remember { mutableStateOf<ArcEntity?>(null) }
+            val arcForSlots = chosenArc
+            AlertDialog(
+                onDismissRequest = { addingToArc = false },
+                title = {
+                    Text(arcForSlots?.let { "Which slot in ${it.name}?" } ?: "Add to which arc?")
+                },
+                text = {
+                    if (arcs.isEmpty()) {
+                        Text("Create an arc first (Launch arcs in settings).")
+                    } else if (arcForSlots == null) {
+                        LazyColumn(modifier = Modifier.heightIn(max = 300.dp)) {
+                            items(arcs, key = { it.id }) { a ->
+                                Text(
+                                    a.name,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { chosenArc = a }
+                                        .padding(vertical = 12.dp)
+                                )
+                            }
+                        }
+                    } else {
+                        // The five definable slots, with current occupants so
+                        // picking a taken slot is a deliberate replacement.
+                        Column {
+                            intArrayOf(0, 7, 6, 5, 4).forEach { slot ->
+                                val pending = arcRefs.contains(arcForSlots.id to slot)
+                                val occupant = arcItems.firstOrNull {
+                                    it.arcId == arcForSlots.id && it.slot == slot
+                                }
+                                val occupantText = when {
+                                    pending -> "this shortcut"
+                                    occupant != null -> occupant.label.ifBlank {
+                                        occupant.bindingId?.let { id ->
+                                            allBindings.firstOrNull { it.id == id }?.label
+                                        } ?: occupant.childArcId?.let { id ->
+                                            arcs.firstOrNull { it.id == id }?.name
+                                        }
+                                    } ?: "item"
+                                    else -> null
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            val ref = arcForSlots.id to slot
+                                            if (!arcRefs.contains(ref)) arcRefs = arcRefs + ref
+                                            addingToArc = false
+                                        }
+                                        .padding(vertical = 10.dp)
+                                ) {
+                                    Text(
+                                        ArcOverlayController.SLOT_NAMES[slot],
+                                        style = MaterialTheme.typography.titleMedium,
+                                        modifier = Modifier.width(48.dp)
+                                    )
+                                    Text(
+                                        occupantText?.let { "Replaces $it" } ?: "Empty",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = if (occupantText == null) {
+                                            MaterialTheme.colorScheme.outline
+                                        } else {
+                                            MaterialTheme.colorScheme.error
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {},
+                dismissButton = {
+                    TextButton(onClick = { addingToArc = false }) { Text("Cancel") }
+                }
             )
         }
 

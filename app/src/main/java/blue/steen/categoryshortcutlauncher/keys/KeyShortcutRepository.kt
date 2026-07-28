@@ -89,6 +89,10 @@ class KeyShortcutRepository private constructor(context: Context) {
     suspend fun deleteArc(id: Long) {
         dao.deleteArcItems(id)
         dao.clearChildArcReferences(id)
+        // Shortcuts whose action shows this arc go too — and their own arc
+        // memberships elsewhere must not dangle.
+        dao.deleteLeafItemsForBindingsShowingArc(id.toString())
+        dao.detachBindingsShowingArc(id.toString())
         dao.deleteBindingsShowingArc(id.toString())
         dao.deleteArc(id)
         if (_arcArea.value.rootArcId == id) {
@@ -103,6 +107,65 @@ class KeyShortcutRepository private constructor(context: Context) {
     }
 
     suspend fun removeArcItem(arcId: Long, slot: Int) = dao.deleteArcItemAt(arcId, slot)
+
+    /**
+     * Puts a shortcut into an arc slot from the shortcut editor. An existing
+     * item at the slot keeps its sub-arc and label override — only the
+     * shortcut reference changes hands.
+     */
+    suspend fun placeBindingInArc(arcId: Long, slot: Int, bindingId: Long) {
+        val existing = dao.getArcItemAt(arcId, slot)
+        putArcItem(
+            ArcItemEntity(
+                arcId = arcId,
+                slot = slot,
+                bindingId = bindingId,
+                label = existing?.label ?: "",
+                childArcId = existing?.childArcId
+            )
+        )
+    }
+
+    /** Removes one arc membership: leaf slots vanish, containers stay put. */
+    suspend fun removeBindingFromArcSlot(arcId: Long, slot: Int, bindingId: Long) {
+        dao.deleteSlotForBinding(arcId, slot, bindingId)
+        dao.detachBindingFromSlot(arcId, slot, bindingId)
+    }
+
+    /**
+     * One arc slot resolved against its shortcut, ready for the overlay and
+     * editors: [label] already falls back from the override to the
+     * shortcut's label to the sub-arc's name.
+     */
+    data class ArcSlotView(
+        val id: Long,
+        val arcId: Long,
+        val slot: Int,
+        val label: String,
+        val binding: KeyBindingEntity?,
+        val childArcId: Long?
+    )
+
+    val arcSlots: Flow<Map<Long, List<ArcSlotView>>> =
+        combine(
+            dao.observeArcItems(), dao.observeBindings(), dao.observeArcs()
+        ) { items, bindings, arcs ->
+            val bindingsById = bindings.associateBy { it.id }
+            val arcNames = arcs.associate { it.id to it.name }
+            items.map { item ->
+                val binding = item.bindingId?.let { bindingsById[it] }
+                ArcSlotView(
+                    id = item.id,
+                    arcId = item.arcId,
+                    slot = item.slot,
+                    label = item.label.ifBlank {
+                        binding?.label ?: item.childArcId?.let { arcNames[it] } ?: ""
+                    },
+                    binding = binding,
+                    childArcId = item.childArcId
+                )
+            }.groupBy { it.arcId }
+        }
 
     /** Placement of the launch-arc activation strips on screen edges. */
     data class ArcAreaConfig(
@@ -245,9 +308,13 @@ class KeyShortcutRepository private constructor(context: Context) {
         if (_activeContextId.value == id) activateContext(null)
     }
 
-    suspend fun addBinding(binding: KeyBindingEntity) = dao.insertBinding(binding)
+    suspend fun addBinding(binding: KeyBindingEntity): Long = dao.insertBinding(binding)
 
-    suspend fun deleteBinding(id: Long) = dao.deleteBinding(id)
+    suspend fun deleteBinding(id: Long) {
+        dao.deleteLeafItemsForBinding(id)
+        dao.detachBindingFromContainers(id)
+        dao.deleteBinding(id)
+    }
 
     companion object {
         private const val PREF_ACTIVE = "active_context_id"

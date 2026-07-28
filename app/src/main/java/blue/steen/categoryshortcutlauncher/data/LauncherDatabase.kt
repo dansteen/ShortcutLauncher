@@ -19,7 +19,7 @@ import blue.steen.categoryshortcutlauncher.keys.KeyDao
         KeyBindingEntity::class, GestureEntity::class,
         ArcEntity::class, ArcItemEntity::class
     ],
-    version = 9,
+    version = 10,
     exportSchema = false
 )
 abstract class LauncherDatabase : RoomDatabase() {
@@ -143,6 +143,82 @@ abstract class LauncherDatabase : RoomDatabase() {
             }
         }
 
+        // Arc slots stop carrying their own action config and instead run a
+        // shortcut (bindingId) — an arc becomes a third trigger type next to
+        // key combos and gestures. Each old item's inline action is matched
+        // to an existing shortcut with the same action, or becomes a new
+        // trigger-less shortcut. The stored label becomes an override (blank
+        // = follow the shortcut), and old labels equal the shortcut's label,
+        // so they migrate to blank.
+        private val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE `arc_items_new` " +
+                        "(`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`arcId` INTEGER NOT NULL, `slot` INTEGER NOT NULL, " +
+                        "`bindingId` INTEGER, `label` TEXT NOT NULL, `childArcId` INTEGER)"
+                )
+                val cursor = db.query(
+                    "SELECT arcId, slot, actionType, targetPackage, targetClass, " +
+                        "targetContextId, label, argument, childArcId FROM arc_items"
+                )
+                while (cursor.moveToNext()) {
+                    val arcId = cursor.getLong(0)
+                    val slot = cursor.getLong(1)
+                    val actionType = if (cursor.isNull(2)) null else cursor.getString(2)
+                    val pkg = if (cursor.isNull(3)) null else cursor.getString(3)
+                    val cls = if (cursor.isNull(4)) null else cursor.getString(4)
+                    val ctxId = if (cursor.isNull(5)) null else cursor.getLong(5)
+                    val label = cursor.getString(6)
+                    val arg = if (cursor.isNull(7)) null else cursor.getString(7)
+                    val childArcId = if (cursor.isNull(8)) null else cursor.getLong(8)
+
+                    var bindingId: Long? = null
+                    if (actionType != null) {
+                        val match = db.query(
+                            "SELECT id FROM key_bindings WHERE actionType = ? " +
+                                "AND IFNULL(targetPackage, '') = ? AND IFNULL(targetClass, '') = ? " +
+                                "AND IFNULL(targetContextId, -1) = ? AND IFNULL(argument, '') = ? " +
+                                "LIMIT 1",
+                            arrayOf<Any>(actionType, pkg ?: "", cls ?: "", ctxId ?: -1L, arg ?: "")
+                        )
+                        if (match.moveToFirst()) bindingId = match.getLong(0)
+                        match.close()
+                        if (bindingId == null) {
+                            val insert = db.compileStatement(
+                                "INSERT INTO key_bindings (contextId, keyCode, metaMask, " +
+                                    "actionType, targetPackage, targetClass, targetContextId, " +
+                                    "label, argument, gestureId) " +
+                                    "VALUES (NULL, NULL, NULL, ?, ?, ?, ?, ?, ?, NULL)"
+                            )
+                            insert.bindString(1, actionType)
+                            if (pkg == null) insert.bindNull(2) else insert.bindString(2, pkg)
+                            if (cls == null) insert.bindNull(3) else insert.bindString(3, cls)
+                            if (ctxId == null) insert.bindNull(4) else insert.bindLong(4, ctxId)
+                            insert.bindString(5, label)
+                            if (arg == null) insert.bindNull(6) else insert.bindString(6, arg)
+                            bindingId = insert.executeInsert()
+                        }
+                    }
+
+                    val insertItem = db.compileStatement(
+                        "INSERT INTO arc_items_new (arcId, slot, bindingId, label, childArcId) " +
+                            "VALUES (?, ?, ?, ?, ?)"
+                    )
+                    insertItem.bindLong(1, arcId)
+                    insertItem.bindLong(2, slot)
+                    val linked = bindingId
+                    if (linked == null) insertItem.bindNull(3) else insertItem.bindLong(3, linked)
+                    insertItem.bindString(4, if (linked != null) "" else label)
+                    if (childArcId == null) insertItem.bindNull(5) else insertItem.bindLong(5, childArcId)
+                    insertItem.executeInsert()
+                }
+                cursor.close()
+                db.execSQL("DROP TABLE arc_items")
+                db.execSQL("ALTER TABLE arc_items_new RENAME TO arc_items")
+            }
+        }
+
         @Volatile
         private var instance: LauncherDatabase? = null
 
@@ -154,7 +230,8 @@ abstract class LauncherDatabase : RoomDatabase() {
                     "launcher.db"
                 ).addMigrations(
                     MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5,
-                    MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9
+                    MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9,
+                    MIGRATION_9_10
                 )
                     .build().also { instance = it }
             }

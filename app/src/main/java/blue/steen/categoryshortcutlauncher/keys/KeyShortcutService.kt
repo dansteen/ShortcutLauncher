@@ -79,28 +79,10 @@ class KeyShortcutService : AccessibilityService() {
                 applyGestureArea(it)
             }
         }
-        val controller = ArcOverlayController(this, scope) { item ->
-            item.actionType?.let { type ->
-                runAction(
-                    KeyBindingEntity(
-                        contextId = null,
-                        keyCode = null,
-                        metaMask = null,
-                        actionType = type,
-                        targetPackage = item.targetPackage,
-                        targetClass = item.targetClass,
-                        targetContextId = item.targetContextId,
-                        label = item.label,
-                        argument = item.argument
-                    )
-                )
-            }
-        }
+        val controller = ArcOverlayController(this, scope) { binding -> runAction(binding) }
         arcController = controller
         scope.launch {
-            repo.observeArcItems().collect { items ->
-                controller.itemsByArc = items.groupBy { it.arcId }
-            }
+            repo.arcSlots.collect { controller.itemsByArc = it }
         }
         scope.launch {
             repo.arcArea.collect { applyArcArea(it) }

@@ -57,22 +57,20 @@ data class ArcEntity(
 /**
  * One slot of an arc. [slot] is a compass position (0=N, 1=NE, 2=E, 3=SE,
  * 4=S, 5=SW, 6=W, 7=NW) — chosen by the user, stable forever, mirrored
- * left-right when the arc opens from the opposite edge. [actionType] reuses
- * [KeyActionType] and may be null for container-only items; [childArcId]
- * opens a nested arc (the action, if any, fires on entry without a lift —
- * leaf items fire on finger lift).
+ * left-right when the arc opens from the opposite edge. The slot runs a
+ * shortcut ([bindingId]); an arc is just another trigger for it, alongside
+ * key combos and gestures. [bindingId] may be null for container-only items;
+ * [childArcId] opens a nested arc (the shortcut, if any, fires on entry
+ * without a lift — leaf items fire on finger lift). [label] overrides the
+ * shortcut's label on the pill; blank means follow the shortcut.
  */
 @Entity(tableName = "arc_items")
 data class ArcItemEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val arcId: Long,
     val slot: Int,
-    val actionType: String?,
-    val targetPackage: String?,
-    val targetClass: String?,
-    val targetContextId: Long?,
-    val label: String,
-    val argument: String? = null,
+    val bindingId: Long?,
+    val label: String = "",
     val childArcId: Long? = null
 )
 
@@ -196,10 +194,52 @@ interface KeyDao {
     @Query("DELETE FROM key_bindings WHERE actionType = 'SHOW_ARC' AND argument = :arcIdText")
     suspend fun deleteBindingsShowingArc(arcIdText: String)
 
+    /**
+     * Arc slots for those doomed SHOW_ARC shortcuts: leaf slots go with
+     * them, container slots just lose the shortcut.
+     */
+    @Query(
+        "DELETE FROM arc_items WHERE childArcId IS NULL AND bindingId IN " +
+            "(SELECT id FROM key_bindings WHERE actionType = 'SHOW_ARC' AND argument = :arcIdText)"
+    )
+    suspend fun deleteLeafItemsForBindingsShowingArc(arcIdText: String)
+
+    @Query(
+        "UPDATE arc_items SET bindingId = NULL WHERE childArcId IS NOT NULL AND bindingId IN " +
+            "(SELECT id FROM key_bindings WHERE actionType = 'SHOW_ARC' AND argument = :arcIdText)"
+    )
+    suspend fun detachBindingsShowingArc(arcIdText: String)
+
     /** REPLACE keeps one item per (arc, slot) when re-inserting with the same id. */
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertArcItem(item: ArcItemEntity): Long
 
+    @Query("SELECT * FROM arc_items WHERE arcId = :arcId AND slot = :slot")
+    suspend fun getArcItemAt(arcId: Long, slot: Int): ArcItemEntity?
+
     @Query("DELETE FROM arc_items WHERE arcId = :arcId AND slot = :slot")
     suspend fun deleteArcItemAt(arcId: Long, slot: Int)
+
+    /**
+     * A deleted shortcut leaves its arcs: leaf slots disappear, container
+     * slots stay (they still open their sub-arc) with no shortcut attached.
+     */
+    @Query("DELETE FROM arc_items WHERE bindingId = :bindingId AND childArcId IS NULL")
+    suspend fun deleteLeafItemsForBinding(bindingId: Long)
+
+    @Query("UPDATE arc_items SET bindingId = NULL WHERE bindingId = :bindingId AND childArcId IS NOT NULL")
+    suspend fun detachBindingFromContainers(bindingId: Long)
+
+    /** Same, but scoped to one slot (removing a single arc membership). */
+    @Query(
+        "DELETE FROM arc_items WHERE arcId = :arcId AND slot = :slot " +
+            "AND bindingId = :bindingId AND childArcId IS NULL"
+    )
+    suspend fun deleteSlotForBinding(arcId: Long, slot: Int, bindingId: Long)
+
+    @Query(
+        "UPDATE arc_items SET bindingId = NULL WHERE arcId = :arcId AND slot = :slot " +
+            "AND bindingId = :bindingId AND childArcId IS NOT NULL"
+    )
+    suspend fun detachBindingFromSlot(arcId: Long, slot: Int, bindingId: Long)
 }

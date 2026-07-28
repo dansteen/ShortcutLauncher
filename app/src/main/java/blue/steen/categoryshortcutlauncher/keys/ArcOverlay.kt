@@ -36,10 +36,10 @@ import kotlinx.coroutines.withContext
 class ArcOverlayController(
     private val context: Context,
     private val scope: CoroutineScope,
-    private val fireItem: (ArcItemEntity) -> Unit
+    private val fireBinding: (KeyBindingEntity) -> Unit
 ) {
 
-    var itemsByArc: Map<Long, List<ArcItemEntity>> = emptyMap()
+    var itemsByArc: Map<Long, List<KeyShortcutRepository.ArcSlotView>> = emptyMap()
 
     private val windowManager =
         context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -55,7 +55,7 @@ class ArcOverlayController(
     private var mirrored = false
     private var center = PointF()
     private var currentArcId = 0L
-    private var highlighted: ArcItemEntity? = null
+    private var highlighted: KeyShortcutRepository.ArcSlotView? = null
 
     // -------------------------------------------------------------- lifecycle
 
@@ -82,8 +82,8 @@ class ArcOverlayController(
             if (item != null && item.childArcId != null && dist >= commitRadiusPx &&
                 !itemsByArc[item.childArcId].isNullOrEmpty()
             ) {
-                // Trigger-through: container actions fire without a lift.
-                if (item.actionType != null) fireItem(item)
+                // Trigger-through: container shortcuts fire without a lift.
+                item.binding?.let(fireBinding)
                 currentArcId = item.childArcId
                 center.set(x, y)
                 highlighted = null
@@ -95,7 +95,7 @@ class ArcOverlayController(
     fun endDrag(fire: Boolean) {
         val item = highlighted
         hide()
-        if (fire && item != null && item.actionType != null) fireItem(item)
+        if (fire) item?.binding?.let(fireBinding)
     }
 
     fun showTapMode(rootArcId: Long) {
@@ -140,20 +140,21 @@ class ArcOverlayController(
         v.prefetchIcons()
     }
 
-    private fun items(): List<ArcItemEntity> = itemsByArc[currentArcId].orEmpty()
+    private fun items(): List<KeyShortcutRepository.ArcSlotView> =
+        itemsByArc[currentArcId].orEmpty()
 
     /** Display slot (mirrored when opened from the left edge). */
-    private fun displaySlot(item: ArcItemEntity): Int =
+    private fun displaySlot(item: KeyShortcutRepository.ArcSlotView): Int =
         if (mirrored) MIRROR[item.slot] else item.slot
 
-    private fun itemAt(dx: Float, dy: Float): ArcItemEntity? {
+    private fun itemAt(dx: Float, dy: Float): KeyShortcutRepository.ArcSlotView? {
         val degrees = Math.toDegrees(atan2(dy.toDouble(), dx.toDouble()))
         val fromNorth = ((degrees + 90 + 360) % 360)
         val slot = (fromNorth / 45.0).roundToInt() % 8
         return items().firstOrNull { displaySlot(it) == slot }
     }
 
-    private fun pillCenter(item: ArcItemEntity, out: PointF) {
+    private fun pillCenter(item: KeyShortcutRepository.ArcSlotView, out: PointF) {
         val slot = displaySlot(item)
         out.set(
             center.x + SLOT_DX[slot] * menuRadiusPx,
@@ -198,19 +199,21 @@ class ArcOverlayController(
         private val iconRect = RectF()
 
         fun prefetchIcons() {
-            val all = itemsByArc.values.flatten()
-                .filter { it.actionType == KeyActionType.LAUNCH }
+            val all = itemsByArc.values.flatten().mapNotNull { item ->
+                item.binding?.takeIf { it.actionType == KeyActionType.LAUNCH }
+                    ?.let { item.id to it }
+            }
             scope.launch(Dispatchers.IO) {
                 val inventory = LauncherRepository.get(context).inventory
-                val loaded = all.mapNotNull { item ->
-                    val pkg = item.targetPackage ?: return@mapNotNull null
-                    val cls = item.targetClass ?: return@mapNotNull null
+                val loaded = all.mapNotNull { (itemId, binding) ->
+                    val pkg = binding.targetPackage ?: return@mapNotNull null
+                    val cls = binding.targetClass ?: return@mapNotNull null
                     val bitmap = try {
                         inventory.appIcon(pkg, cls)?.asAndroidBitmap()
                     } catch (e: Exception) {
                         null
                     }
-                    item.id to bitmap
+                    itemId to bitmap
                 }
                 withContext(Dispatchers.Main) {
                     loaded.forEach { (id, bitmap) -> icons[id] = bitmap }
@@ -272,7 +275,7 @@ class ArcOverlayController(
                 tapped == null -> hide()
                 tapped.childArcId != null &&
                     !itemsByArc[tapped.childArcId].isNullOrEmpty() -> {
-                    if (tapped.actionType != null) fireItem(tapped)
+                    tapped.binding?.let(fireBinding)
                     currentArcId = tapped.childArcId
                     pillCenter(tapped, point)
                     center.set(point.x, point.y)
@@ -281,7 +284,7 @@ class ArcOverlayController(
                 }
                 else -> {
                     hide()
-                    if (tapped.actionType != null) fireItem(tapped)
+                    tapped.binding?.let(fireBinding)
                 }
             }
             return true
