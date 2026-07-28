@@ -86,24 +86,34 @@ data class ArcSlotDisplay(
  * around a pivot on the right, mirroring the runtime menu. The east half is
  * intentionally omitted (unreachable when dragging in from the right edge;
  * the left edge mirrors these).
+ *
+ * Drawn at the arc's real dimensions — [radiusDp] is the configured arc
+ * size, and [startDistanceDp] places a line east of the pivot showing
+ * where the screen edge sits — so adjusting either shows the true result.
+ * Shrinks uniformly only when the dialog is narrower than the real size.
  */
 @Composable
 fun ArcSlotCompass(
     slots: Map<Int, ArcSlotDisplay>,
     onSlot: (Int) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    radiusDp: Int = 150,
+    startDistanceDp: Int = 0
 ) {
     val order = intArrayOf(0, 7, 6, 5, 4) // N, NW, W, SW, S
     BoxWithConstraints(modifier = modifier) {
-        // Designed at 380dp wide; a phone dialog offers less, so shrink the
-        // whole compass uniformly rather than clipping its edges.
-        val scale = if (maxWidth < 380.dp) maxWidth / 380.dp else 1f
-        val widthDp = 380.dp * scale
-        val heightDp = 384.dp * scale
-        val cell = 96.dp * scale
-        val pivotX = 300.dp * scale
+        val cellBase = 96.dp
+        val margin = 4.dp
+        val naturalWidth = radiusDp.dp + cellBase + margin * 2 + startDistanceDp.dp
+        val naturalHeight = radiusDp.dp * 2 + cellBase + margin * 2
+        val scale = if (maxWidth < naturalWidth) maxWidth / naturalWidth else 1f
+        val widthDp = naturalWidth * scale
+        val heightDp = naturalHeight * scale
+        val cell = cellBase * scale
+        val radius = radiusDp.dp * scale
+        val startDistance = startDistanceDp.dp * scale
+        val pivotX = margin * scale + cell / 2 + radius
         val pivotY = heightDp / 2
-        val radius = 140.dp * scale
         val iconSize = 30.dp * scale
         val arcColor = MaterialTheme.colorScheme.outlineVariant
         val density = LocalDensity.current
@@ -124,6 +134,16 @@ fun ArcSlotCompass(
                     style = Stroke(width = with(density) { 2.dp.toPx() })
                 )
                 drawCircle(arcColor, radius = with(density) { 5.dp.toPx() }, center = Offset(cx, cy))
+                if (startDistanceDp > 0) {
+                    // Where the screen edge sits relative to the center.
+                    val ex = cx + with(density) { startDistance.toPx() }
+                    drawLine(
+                        color = arcColor,
+                        start = Offset(ex, 0f),
+                        end = Offset(ex, size.height),
+                        strokeWidth = with(density) { 3.dp.toPx() }
+                    )
+                }
             }
             order.forEach { slot ->
                 val dx = ArcOverlayController.SLOT_DX[slot]
@@ -296,7 +316,10 @@ fun ArcSlotPickerDialog(
     slots: Map<Int, ArcSlotDisplay>,
     onSlot: (Int) -> Unit,
     onDismiss: () -> Unit,
-    titleAction: (@Composable () -> Unit)? = null
+    titleAction: (@Composable () -> Unit)? = null,
+    radiusDp: Int = 150,
+    startDistanceDp: Int = 0,
+    bottomContent: (@Composable () -> Unit)? = null
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -306,7 +329,17 @@ fun ArcSlotPickerDialog(
                 titleAction?.invoke()
             }
         },
-        text = { ArcSlotCompass(slots = slots, onSlot = onSlot) },
+        text = {
+            Column {
+                ArcSlotCompass(
+                    slots = slots,
+                    onSlot = onSlot,
+                    radiusDp = radiusDp,
+                    startDistanceDp = startDistanceDp
+                )
+                bottomContent?.invoke()
+            }
+        },
         confirmButton = {},
         dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } }
     )

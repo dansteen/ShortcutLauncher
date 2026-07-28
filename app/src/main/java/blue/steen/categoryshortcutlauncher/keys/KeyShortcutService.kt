@@ -52,6 +52,7 @@ class KeyShortcutService : AccessibilityService() {
     private val gestureStrips = mutableListOf<View>()
     private var gestureCanvas: GestureTrailView? = null
     private val arcStrips = mutableListOf<View>()
+    private var arcFloatIcon: View? = null
     private var arcController: ArcOverlayController? = null
     private var lastGestureArea: KeyShortcutRepository.GestureAreaConfig? = null
     private var lastArcArea: KeyShortcutRepository.ArcAreaConfig? = null
@@ -86,6 +87,9 @@ class KeyShortcutService : AccessibilityService() {
         arcController = controller
         scope.launch {
             repo.arcSlots.collect { controller.itemsByArc = it }
+        }
+        scope.launch {
+            repo.observeArcs().collect { controller.arcsById = it.associateBy { a -> a.id } }
         }
         scope.launch {
             repo.arcArea.collect { applyArcArea(it) }
@@ -436,11 +440,12 @@ class KeyShortcutService : AccessibilityService() {
      */
     private fun applyArcArea(config: KeyShortcutRepository.ArcAreaConfig) {
         lastArcArea = config
-        arcController?.menuRadiusDp = config.radiusDp
-        arcController?.startDistanceDp = config.startDistanceDp
+        arcController?.vibrateOnSelection = config.vibrate
         val windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         arcStrips.forEach { runCatching { windowManager.removeView(it) } }
         arcStrips.clear()
+        arcFloatIcon?.let { runCatching { windowManager.removeView(it) } }
+        arcFloatIcon = null
         val rootArcId = config.rootArcId ?: return
         if (config.rightEdge) {
             addArcStrip(windowManager, config, rootArcId, leftSide = false)
@@ -448,6 +453,73 @@ class KeyShortcutService : AccessibilityService() {
         if (config.leftEdge) {
             addArcStrip(windowManager, config, rootArcId, leftSide = true)
         }
+        if (config.floatingIcon) {
+            addArcFloatIcon(windowManager, config, rootArcId)
+        }
+    }
+
+    /**
+     * The floating activator: a small circle anywhere on screen. A drag
+     * starting on it opens the root arc centered on the icon — same
+     * interaction as the edge strips, but reachable without an edge.
+     */
+    @SuppressLint("ClickableViewAccessibility")
+    private fun addArcFloatIcon(
+        windowManager: WindowManager,
+        config: KeyShortcutRepository.ArcAreaConfig,
+        rootArcId: Long
+    ) {
+        val density = resources.displayMetrics.density
+        val size = (52 * density).toInt()
+        val icon = View(this).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(0x606750A4)
+                setStroke((2 * density).toInt(), 0xC06750A4.toInt())
+            }
+        }
+        val metrics = resources.displayMetrics
+        val params = WindowManager.LayoutParams(
+            size,
+            size,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = (metrics.widthPixels - size) * config.floatXPercent / 100
+            y = (metrics.heightPixels - size) * config.floatYPercent / 100
+        }
+        icon.setOnTouchListener { _, event ->
+            val controller = arcController ?: return@setOnTouchListener false
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    controller.beginFloatDrag(
+                        params.x + size / 2f, params.y + size / 2f, rootArcId
+                    )
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    controller.dragMove(event.rawX, event.rawY)
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    controller.endDrag(fire = true)
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    controller.endDrag(fire = false)
+                    true
+                }
+                else -> false
+            }
+        }
+        try {
+            windowManager.addView(icon, params)
+        } catch (e: Exception) {
+            return
+        }
+        arcFloatIcon = icon
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -653,6 +725,8 @@ class KeyShortcutService : AccessibilityService() {
         arcController?.hide()
         arcStrips.forEach { runCatching { windowManager.removeView(it) } }
         arcStrips.clear()
+        arcFloatIcon?.let { runCatching { windowManager.removeView(it) } }
+        arcFloatIcon = null
         scope.cancel()
         super.onDestroy()
     }

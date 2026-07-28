@@ -944,7 +944,9 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                         if (!arcRefs.contains(ref)) arcRefs = arcRefs + ref
                         addingToArc = false
                     },
-                    onDismiss = { addingToArc = false }
+                    onDismiss = { addingToArc = false },
+                    radiusDp = arcForSlots.radiusDp,
+                    startDistanceDp = arcForSlots.startDistanceDp
                 )
             }
         }

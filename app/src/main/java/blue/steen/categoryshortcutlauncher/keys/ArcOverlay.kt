@@ -10,6 +10,8 @@ import android.graphics.PointF
 import android.graphics.Rect
 import android.graphics.RectF
 import android.os.SystemClock
+import android.os.VibrationEffect
+import android.os.Vibrator
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
@@ -28,11 +30,11 @@ import kotlinx.coroutines.withContext
  * paths are memorizable; opening from the left edge mirrors the slots
  * left-right. Two modes:
  *
- *  - Drag (edge strip): the strip owns the pointer stream. Selection only
- *    changes while the finger is inside the ring (between the dead zone and
- *    the pill centers); passing the pill's midpoint freezes the selection
- *    until the finger comes back inside, so a flick-through keeps its
- *    target. Passing outward through a container pill's midpoint fires its
+ *  - Drag (edge strip or floating icon): the source view owns the pointer
+ *    stream. Selection only changes while the finger is inside the ring
+ *    (between the dead zone and the pills' inner edge); entering a pill
+ *    freezes the selection until the finger comes back inside, so a
+ *    flick-through keeps its target. Entering a container pill fires its
  *    shortcut (no lift) and recenters on its child arc, which zooms out
  *    from that point — graphics only, so a finger faster than the
  *    animation still selects against the final geometry. Lifting on a leaf
@@ -48,8 +50,18 @@ class ArcOverlayController(
 
     var itemsByArc: Map<Long, List<KeyShortcutRepository.ArcSlotView>> = emptyMap()
 
+    /** Arc entities by id — each arc carries its own size and start distance. */
+    var arcsById: Map<Long, ArcEntity> = emptyMap()
+
+    /** Short haptic tick whenever the highlighted pill changes. */
+    var vibrateOnSelection: Boolean = true
+
     private val windowManager =
         context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+    private val vibrator =
+        context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+    private val tickEffect: VibrationEffect =
+        VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK)
 
     // Read live, not cached: a fold/unfold or display switch changes the
     // density under a long-lived service.
@@ -58,18 +70,16 @@ class ArcOverlayController(
     private val deadZonePx: Float get() = 40 * density
     private val pillRadiusPx: Float get() = 38 * density
 
-    /** Arc size (center-to-pill-center), from the Launch arcs settings. */
-    var menuRadiusDp: Int = 150
-
-    /** How far in from the screen edge the arc's center starts. */
-    var startDistanceDp: Int = 0
+    /** Center-to-pill-center distance of the arc currently showing. */
+    private val menuRadiusPx: Float
+        get() = (arcsById[currentArcId]?.radiusDp ?: 150) * density
 
     /**
-     * Boundary of the ring: the pill centers. Selection updates only inside
-     * it, and crossing it outward through a container pill commits into the
-     * child arc.
+     * Boundary of the ring: the pills' inner edge. Selection updates only
+     * inside it; the finger entering a pill freezes the selection, and
+     * entering a container pill commits into its child arc.
      */
-    private val menuRadiusPx: Float get() = menuRadiusDp * density
+    private val boundaryPx: Float get() = menuRadiusPx - pillRadiusPx
 
     private var view: ArcView? = null
     private var tapMode = false
@@ -85,10 +95,21 @@ class ArcOverlayController(
         tapMode = false
         mirrored = mirroredEdge
         currentArcId = rootArcId
-        // The center sits a configurable distance in from the edge the
-        // finger started on (left edge = mirrored).
-        val inset = startDistanceDp * density
+        // The center sits the arc's configured distance in from the edge
+        // the finger started on (left edge = mirrored).
+        val inset = (arcsById[rootArcId]?.startDistanceDp ?: 0) * density
         center.set(if (mirroredEdge) x + inset else x - inset, y)
+        highlighted = null
+        show(touchable = false)
+    }
+
+    /** Opens the arc centered on the floating icon (never mirrored). */
+    fun beginFloatDrag(cx: Float, cy: Float, rootArcId: Long) {
+        if (itemsByArc[rootArcId].isNullOrEmpty()) return
+        tapMode = false
+        mirrored = false
+        currentArcId = rootArcId
+        center.set(cx, cy)
         highlighted = null
         show(touchable = false)
     }
@@ -101,14 +122,17 @@ class ArcOverlayController(
         if (dist < deadZonePx) {
             highlighted = null
         } else {
-            // Selection tracks the finger only inside the ring; beyond the
-            // pill midpoints it stays frozen so flicking through an item
-            // keeps it selected no matter where the finger ends up.
-            if (dist <= menuRadiusPx) {
+            // Selection tracks the finger only inside the ring; once the
+            // finger enters a pill it stays frozen so flicking through an
+            // item keeps it selected no matter where the finger ends up.
+            if (dist <= boundaryPx) {
+                val was = highlighted?.id
                 highlighted = itemAt(dx, dy)
+                val now = highlighted
+                if (vibrateOnSelection && now != null && now.id != was) tick()
             }
             val item = highlighted
-            if (item != null && item.childArcId != null && dist >= menuRadiusPx &&
+            if (item != null && item.childArcId != null && dist >= boundaryPx &&
                 !itemsByArc[item.childArcId].isNullOrEmpty()
             ) {
                 // Trigger-through: container shortcuts fire without a lift.
@@ -120,6 +144,10 @@ class ArcOverlayController(
             }
         }
         v.invalidate()
+    }
+
+    private fun tick() {
+        runCatching { vibrator?.vibrate(tickEffect) }
     }
 
     fun endDrag(fire: Boolean) {

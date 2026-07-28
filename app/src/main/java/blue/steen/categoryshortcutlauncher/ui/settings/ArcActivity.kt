@@ -152,24 +152,6 @@ class ArcActivity : ComponentActivity() {
                         modifier = Modifier.padding(bottom = 8.dp)
                     )
 
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Right edge")
-                        Switch(
-                            checked = config.rightEdge,
-                            onCheckedChange = { update(config.copy(rightEdge = it)) }
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Left edge")
-                        Switch(
-                            checked = config.leftEdge,
-                            onCheckedChange = { update(config.copy(leftEdge = it)) }
-                        )
-                    }
-
                     // Which arc the edge strips open. With none set there are no
                     // strips at all, so say so loudly — a silent "None" reads as a
                     // vanished feature.
@@ -212,6 +194,36 @@ class ArcActivity : ComponentActivity() {
                         )
                     }
 
+                    // ------------------------------------------ activation edges
+                    Text(
+                        "Activation edges",
+                        style = MaterialTheme.typography.titleSmall,
+                        modifier = Modifier.padding(top = 12.dp)
+                    )
+                    Text(
+                        "The handles you drag in from. Position, length and " +
+                            "thickness shape these edge handles — each arc's own " +
+                            "size and start distance are set on the arc below.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.outline
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Right edge")
+                        Switch(
+                            checked = config.rightEdge,
+                            onCheckedChange = { update(config.copy(rightEdge = it)) }
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Left edge")
+                        Switch(
+                            checked = config.leftEdge,
+                            onCheckedChange = { update(config.copy(leftEdge = it)) }
+                        )
+                    }
                     SliderGrid(
                         specs = listOf(
                             SliderSpec(
@@ -225,18 +237,57 @@ class ArcActivity : ComponentActivity() {
                             SliderSpec(
                                 "Thickness — ${config.thicknessDp} dp",
                                 config.thicknessDp.toFloat(), 6f..48f
-                            ) { update(config.copy(thicknessDp = it.toInt())) },
-                            SliderSpec(
-                                "Arc size — ${config.radiusDp} dp",
-                                config.radiusDp.toFloat(), 100f..260f
-                            ) { update(config.copy(radiusDp = it.toInt())) },
-                            SliderSpec(
-                                "Start distance — ${config.startDistanceDp} dp",
-                                config.startDistanceDp.toFloat(), 0f..240f
-                            ) { update(config.copy(startDistanceDp = it.toInt())) }
+                            ) { update(config.copy(thicknessDp = it.toInt())) }
                         ),
                         modifier = Modifier.padding(top = 4.dp)
                     )
+
+                    // ------------------------------------------- floating icon
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Floating icon")
+                            Text(
+                                "A button anywhere on screen — drag from it to " +
+                                    "open the arc, no edge needed.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.outline
+                            )
+                        }
+                        Switch(
+                            checked = config.floatingIcon,
+                            onCheckedChange = { update(config.copy(floatingIcon = it)) }
+                        )
+                    }
+                    if (config.floatingIcon) {
+                        SliderGrid(
+                            specs = listOf(
+                                SliderSpec(
+                                    "Across — ${config.floatXPercent}%",
+                                    config.floatXPercent.toFloat(), 0f..100f
+                                ) { update(config.copy(floatXPercent = it.toInt())) },
+                                SliderSpec(
+                                    "Down — ${config.floatYPercent}%",
+                                    config.floatYPercent.toFloat(), 0f..100f
+                                ) { update(config.copy(floatYPercent = it.toInt())) }
+                            )
+                        )
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+                    ) {
+                        Text("Vibrate on selection", modifier = Modifier.weight(1f))
+                        Switch(
+                            checked = config.vibrate,
+                            onCheckedChange = { update(config.copy(vibrate = it)) }
+                        )
+                    }
 
                     HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
 
@@ -347,6 +398,15 @@ class ArcActivity : ComponentActivity() {
                     )
                 }
             }
+            // Size and start distance are this arc's own; the compass above
+            // redraws at the real dimensions as the sliders move.
+            var arcRadius by remember(openArc.id) { mutableStateOf(openArc.radiusDp) }
+            var arcStart by remember(openArc.id) { mutableStateOf(openArc.startDistanceDp) }
+            fun persistGeometry() {
+                val r = arcRadius
+                val s = arcStart
+                lifecycleScope.launch { repo.setArcGeometry(openArc.id, r, s) }
+            }
             ArcSlotPickerDialog(
                 title = openArc.name,
                 slots = slotDisplays,
@@ -356,6 +416,23 @@ class ArcActivity : ComponentActivity() {
                     IconButton(onClick = { renaming = true }) {
                         Icon(Icons.Filled.Edit, contentDescription = "Rename arc")
                     }
+                },
+                radiusDp = arcRadius,
+                startDistanceDp = arcStart,
+                bottomContent = {
+                    SliderGrid(
+                        specs = listOf(
+                            SliderSpec(
+                                "Arc size — $arcRadius dp",
+                                arcRadius.toFloat(), 100f..260f
+                            ) { arcRadius = it.toInt(); persistGeometry() },
+                            SliderSpec(
+                                "Start distance — $arcStart dp",
+                                arcStart.toFloat(), 0f..240f
+                            ) { arcStart = it.toInt(); persistGeometry() }
+                        ),
+                        modifier = Modifier.padding(top = 8.dp)
+                    )
                 }
             )
 

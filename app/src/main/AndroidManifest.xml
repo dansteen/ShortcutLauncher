@@ -6,6 +6,8 @@
     <uses-permission android:name="android.permission.INTERNET"/>
     <!-- Volume / mute / microphone key-shortcut actions. -->
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
+    <!-- Haptic tick when a launch-arc pill is highlighted. -->
+    <uses-permission android:name="android.permission.VIBRATE"/>
 
     <!-- Package visibility (Android 11+): required to list other apps' launcher
          activities and ACTION_CREATE_SHORTCUT activities when not currently the

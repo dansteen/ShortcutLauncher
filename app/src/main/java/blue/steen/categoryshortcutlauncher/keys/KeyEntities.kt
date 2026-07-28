@@ -1,5 +1,6 @@
 package blue.steen.categoryshortcutlauncher.keys
 
+import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Entity
 import androidx.room.Insert
@@ -51,7 +52,11 @@ object KeyActionType {
 @Entity(tableName = "arcs")
 data class ArcEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
-    val name: String
+    val name: String,
+    /** Distance from this arc's center to its pill centers. */
+    @ColumnInfo(defaultValue = "150") val radiusDp: Int = 150,
+    /** When this arc opens from an edge: how far in the center starts. */
+    @ColumnInfo(defaultValue = "0") val startDistanceDp: Int = 0
 )
 
 /**
@@ -182,6 +187,13 @@ interface KeyDao {
 
     @Insert
     suspend fun insertArc(arc: ArcEntity): Long
+
+    @Query("UPDATE arcs SET radiusDp = :radiusDp, startDistanceDp = :startDistanceDp WHERE id = :id")
+    suspend fun setArcGeometry(id: Long, radiusDp: Int, startDistanceDp: Int)
+
+    /** One-time carry-over of the old global size/start-distance prefs. */
+    @Query("UPDATE arcs SET radiusDp = :radiusDp, startDistanceDp = :startDistanceDp")
+    suspend fun setAllArcGeometry(radiusDp: Int, startDistanceDp: Int)
 
     @Query("UPDATE arcs SET name = :name WHERE id = :id")
     suspend fun renameArc(id: Long, name: String)

@@ -3,6 +3,8 @@ package blue.steen.categoryshortcutlauncher.keys
 import android.content.Context
 import android.view.KeyEvent
 import blue.steen.categoryshortcutlauncher.data.LauncherDatabase
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -10,6 +12,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
 
 /**
  * Key bindings + contexts. The active context is process-wide state
@@ -26,6 +29,23 @@ class KeyShortcutRepository private constructor(context: Context) {
         prefs.getLong(PREF_ACTIVE, -1L).takeIf { it >= 0 }
     )
     val activeContextId: StateFlow<Long?> = _activeContextId
+
+    init {
+        // Arc size / start distance moved from global prefs to per-arc
+        // columns: carry existing tuning onto every arc once, then drop
+        // the old prefs.
+        if (prefs.contains(PREF_ARC_RADIUS) || prefs.contains(PREF_ARC_START_DISTANCE)) {
+            val radius = prefs.getInt(PREF_ARC_RADIUS, 150)
+            val start = prefs.getInt(PREF_ARC_START_DISTANCE, 0)
+            CoroutineScope(Dispatchers.IO).launch {
+                dao.setAllArcGeometry(radius, start)
+                prefs.edit()
+                    .remove(PREF_ARC_RADIUS)
+                    .remove(PREF_ARC_START_DISTANCE)
+                    .apply()
+            }
+        }
+    }
 
     fun observeContexts(): Flow<List<KeyContextEntity>> = dao.observeContexts()
     fun observeBindings(): Flow<List<KeyBindingEntity>> = dao.observeBindings()
@@ -175,7 +195,15 @@ class KeyShortcutRepository private constructor(context: Context) {
             }.groupBy { it.arcId }
         }
 
-    /** Placement of the launch-arc activation strips on screen edges. */
+    /** Per-arc geometry: size and (for edge opens) start distance. */
+    suspend fun setArcGeometry(id: Long, radiusDp: Int, startDistanceDp: Int) =
+        dao.setArcGeometry(id, radiusDp, startDistanceDp)
+
+    /**
+     * How launch arcs are activated: the edge strips' placement, the
+     * optional floating icon, and shared behavior toggles. Arc size and
+     * start distance live on each arc ([ArcEntity]), not here.
+     */
     data class ArcAreaConfig(
         val leftEdge: Boolean,
         val rightEdge: Boolean,
@@ -183,12 +211,15 @@ class KeyShortcutRepository private constructor(context: Context) {
         val positionPercent: Int,
         val lengthDp: Int,
         val thicknessDp: Int,
-        /** Arc opened by the edge strips; null disables them. */
+        /** Arc opened by the edge strips / floating icon; null disables them. */
         val rootArcId: Long?,
-        /** Distance from the arc's center to the pill centers. */
-        val radiusDp: Int,
-        /** How far in from the screen edge the arc's center starts. */
-        val startDistanceDp: Int
+        /** Short haptic tick whenever the highlighted pill changes. */
+        val vibrate: Boolean,
+        /** A draggable-from floating button as an alternative to the edges. */
+        val floatingIcon: Boolean,
+        /** Floating icon position, as percentages of the screen. */
+        val floatXPercent: Int,
+        val floatYPercent: Int
     )
 
     private val _arcArea = MutableStateFlow(loadArcArea())
@@ -201,8 +232,10 @@ class KeyShortcutRepository private constructor(context: Context) {
         lengthDp = prefs.getInt(PREF_ARC_LENGTH, 140),
         thicknessDp = prefs.getInt(PREF_ARC_THICKNESS, 10),
         rootArcId = prefs.getLong(PREF_ARC_ROOT, -1L).takeIf { it >= 0 },
-        radiusDp = prefs.getInt(PREF_ARC_RADIUS, 150),
-        startDistanceDp = prefs.getInt(PREF_ARC_START_DISTANCE, 0)
+        vibrate = prefs.getBoolean(PREF_ARC_VIBRATE, true),
+        floatingIcon = prefs.getBoolean(PREF_ARC_FLOAT, false),
+        floatXPercent = prefs.getInt(PREF_ARC_FLOAT_X, 85),
+        floatYPercent = prefs.getInt(PREF_ARC_FLOAT_Y, 75)
     )
 
     fun setArcArea(config: ArcAreaConfig) {
@@ -213,8 +246,10 @@ class KeyShortcutRepository private constructor(context: Context) {
             .putInt(PREF_ARC_LENGTH, config.lengthDp)
             .putInt(PREF_ARC_THICKNESS, config.thicknessDp)
             .putLong(PREF_ARC_ROOT, config.rootArcId ?: -1L)
-            .putInt(PREF_ARC_RADIUS, config.radiusDp)
-            .putInt(PREF_ARC_START_DISTANCE, config.startDistanceDp)
+            .putBoolean(PREF_ARC_VIBRATE, config.vibrate)
+            .putBoolean(PREF_ARC_FLOAT, config.floatingIcon)
+            .putInt(PREF_ARC_FLOAT_X, config.floatXPercent)
+            .putInt(PREF_ARC_FLOAT_Y, config.floatYPercent)
             .apply()
         _arcArea.value = config
     }
@@ -356,6 +391,10 @@ class KeyShortcutRepository private constructor(context: Context) {
         private const val PREF_ARC_ROOT = "arc_area_root_arc"
         private const val PREF_ARC_RADIUS = "arc_area_radius"
         private const val PREF_ARC_START_DISTANCE = "arc_area_start_distance"
+        private const val PREF_ARC_VIBRATE = "arc_vibrate"
+        private const val PREF_ARC_FLOAT = "arc_float_icon"
+        private const val PREF_ARC_FLOAT_X = "arc_float_x"
+        private const val PREF_ARC_FLOAT_Y = "arc_float_y"
 
         const val META_MASK = KeyEvent.META_CTRL_ON or KeyEvent.META_ALT_ON or
             KeyEvent.META_SHIFT_ON or KeyEvent.META_META_ON
