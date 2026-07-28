@@ -5,6 +5,7 @@ import android.accessibilityservice.AccessibilityServiceInfo
 import android.annotation.SuppressLint
 import android.content.ComponentName
 import android.content.Intent
+import android.content.res.Configuration
 import android.content.pm.LauncherApps
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -52,6 +53,8 @@ class KeyShortcutService : AccessibilityService() {
     private var gestureCanvas: GestureTrailView? = null
     private val arcStrips = mutableListOf<View>()
     private var arcController: ArcOverlayController? = null
+    private var lastGestureArea: KeyShortcutRepository.GestureAreaConfig? = null
+    private var lastArcArea: KeyShortcutRepository.ArcAreaConfig? = null
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -324,6 +327,7 @@ class KeyShortcutService : AccessibilityService() {
      * non-touchable overlay draws the trail.
      */
     private fun applyGestureArea(config: KeyShortcutRepository.GestureAreaConfig) {
+        lastGestureArea = config
         val windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         gestureStrips.forEach { runCatching { windowManager.removeView(it) } }
         gestureStrips.clear()
@@ -431,6 +435,7 @@ class KeyShortcutService : AccessibilityService() {
      * interaction. Left-edge strips mirror the arc's slots.
      */
     private fun applyArcArea(config: KeyShortcutRepository.ArcAreaConfig) {
+        lastArcArea = config
         arcController?.menuRadiusDp = config.radiusDp
         arcController?.startDistanceDp = config.startDistanceDp
         val windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
@@ -619,6 +624,20 @@ class KeyShortcutService : AccessibilityService() {
 
     private fun toast(message: String) =
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+
+    /**
+     * Rotation, fold/unfold, or a density change moves the usable screen
+     * out from under the edge strips (their y comes from the height at
+     * layout time). Reposition them and drop any open overlays whose
+     * geometry is now stale.
+     */
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        arcController?.hide()
+        hideGestureCanvas()
+        lastGestureArea?.let { applyGestureArea(it) }
+        lastArcArea?.let { applyArcArea(it) }
+    }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
 

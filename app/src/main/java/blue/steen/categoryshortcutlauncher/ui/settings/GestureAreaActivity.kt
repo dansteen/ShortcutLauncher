@@ -6,6 +6,8 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -64,6 +66,7 @@ class GestureAreaActivity : ComponentActivity() {
         }
     }
 
+    @OptIn(ExperimentalLayoutApi::class)
     @Composable
     private fun GestureAreaScreen() {
         val repo = remember { KeyShortcutRepository.get(this) }
@@ -105,28 +108,41 @@ class GestureAreaActivity : ComponentActivity() {
                 modifier = Modifier.padding(bottom = 8.dp)
             )
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            // Wraps on narrow (phone) screens instead of overflowing.
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(20.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text("Right edge")
-                Switch(
-                    checked = config.rightEdge,
-                    onCheckedChange = { update(config.copy(rightEdge = it)) }
-                )
-                Spacer(modifier = Modifier.width(12.dp))
-                Text("Left edge")
-                Switch(
-                    checked = config.leftEdge,
-                    onCheckedChange = { update(config.copy(leftEdge = it)) }
-                )
-                Spacer(modifier = Modifier.weight(1f))
-                Text("Match mirrored")
-                Switch(
-                    checked = config.matchMirrored,
-                    onCheckedChange = { update(config.copy(matchMirrored = it)) }
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text("Right edge")
+                    Switch(
+                        checked = config.rightEdge,
+                        onCheckedChange = { update(config.copy(rightEdge = it)) }
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text("Left edge")
+                    Switch(
+                        checked = config.leftEdge,
+                        onCheckedChange = { update(config.copy(leftEdge = it)) }
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text("Match mirrored")
+                    Switch(
+                        checked = config.matchMirrored,
+                        onCheckedChange = { update(config.copy(matchMirrored = it)) }
+                    )
+                }
             }
             if (!config.leftEdge && !config.rightEdge) {
                 Text(
@@ -136,45 +152,23 @@ class GestureAreaActivity : ComponentActivity() {
                 )
             }
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
+            SliderGrid(
+                specs = listOf(
+                    SliderSpec(
                         "Position — ${config.positionPercent}%",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    Slider(
-                        value = config.positionPercent.toFloat(),
-                        onValueChange = { update(config.copy(positionPercent = it.toInt())) },
-                        valueRange = 0f..100f
-                    )
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
+                        config.positionPercent.toFloat(), 0f..100f
+                    ) { update(config.copy(positionPercent = it.toInt())) },
+                    SliderSpec(
                         "Length — ${config.lengthDp} dp",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    Slider(
-                        value = config.lengthDp.toFloat(),
-                        onValueChange = { update(config.copy(lengthDp = it.toInt())) },
-                        valueRange = 60f..480f
-                    )
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
+                        config.lengthDp.toFloat(), 60f..480f
+                    ) { update(config.copy(lengthDp = it.toInt())) },
+                    SliderSpec(
                         "Thickness — ${config.thicknessDp} dp",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    Slider(
-                        value = config.thicknessDp.toFloat(),
-                        onValueChange = { update(config.copy(thicknessDp = it.toInt())) },
-                        valueRange = 6f..48f
-                    )
-                }
-            }
+                        config.thicknessDp.toFloat(), 6f..48f
+                    ) { update(config.copy(thicknessDp = it.toInt())) }
+                ),
+                modifier = Modifier.padding(top = 4.dp)
+            )
 
             HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
 

@@ -50,10 +50,13 @@ class ArcOverlayController(
 
     private val windowManager =
         context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-    private val density = context.resources.displayMetrics.density
 
-    private val deadZonePx = 40 * density
-    private val pillRadiusPx = 38 * density
+    // Read live, not cached: a fold/unfold or display switch changes the
+    // density under a long-lived service.
+    private val density: Float get() = context.resources.displayMetrics.density
+
+    private val deadZonePx: Float get() = 40 * density
+    private val pillRadiusPx: Float get() = 38 * density
 
     /** Arc size (center-to-pill-center), from the Launch arcs settings. */
     var menuRadiusDp: Int = 150

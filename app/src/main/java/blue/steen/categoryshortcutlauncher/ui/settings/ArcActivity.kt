@@ -9,6 +9,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -65,6 +66,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -132,180 +134,152 @@ class ArcActivity : ComponentActivity() {
             repo.setArcArea(new)
         }
 
-        Column(
-            modifier = Modifier.fillMaxSize().statusBarsPadding().padding(16.dp)
+        // One scrollable list: on a phone the config alone can fill the
+        // screen, so the whole page scrolls rather than pinning the arc
+        // library into whatever height is left.
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 16.dp),
+            contentPadding = PaddingValues(vertical = 16.dp)
         ) {
-            Text("Launch arcs", style = MaterialTheme.typography.titleLarge)
-            Text(
-                "Drag from an edge handle and slide toward an item to launch " +
-                    "it. Paths stay put, so you can flick them from memory.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.outline,
-                modifier = Modifier.padding(bottom = 8.dp)
-            )
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("Right edge")
-                Switch(
-                    checked = config.rightEdge,
-                    onCheckedChange = { update(config.copy(rightEdge = it)) }
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text("Left edge")
-                Switch(
-                    checked = config.leftEdge,
-                    onCheckedChange = { update(config.copy(leftEdge = it)) }
-                )
-            }
-
-            // Which arc the edge strips open. With none set there are no
-            // strips at all, so say so loudly — a silent "None" reads as a
-            // vanished feature.
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
-            ) {
-                Text("Opens arc:", modifier = Modifier.padding(end = 8.dp))
-                var menu by remember { mutableStateOf(false) }
-                Box {
-                    PickerButton(
-                        text = arcs.firstOrNull { it.id == config.rootArcId }?.name ?: "None",
-                        onClick = { menu = true }
+            item(key = "config") {
+                Column {
+                    Text("Launch arcs", style = MaterialTheme.typography.titleLarge)
+                    Text(
+                        "Drag from an edge handle and slide toward an item to launch " +
+                            "it. Paths stay put, so you can flick them from memory.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.outline,
+                        modifier = Modifier.padding(bottom = 8.dp)
                     )
-                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                        DropdownMenuItem(
-                            text = { Text("None") },
-                            onClick = { menu = false; update(config.copy(rootArcId = null)) }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Right edge")
+                        Switch(
+                            checked = config.rightEdge,
+                            onCheckedChange = { update(config.copy(rightEdge = it)) }
                         )
-                        arcs.forEach { a ->
-                            DropdownMenuItem(
-                                text = { Text(a.name) },
-                                onClick = { menu = false; update(config.copy(rootArcId = a.id)) }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Left edge")
+                        Switch(
+                            checked = config.leftEdge,
+                            onCheckedChange = { update(config.copy(leftEdge = it)) }
+                        )
+                    }
+
+                    // Which arc the edge strips open. With none set there are no
+                    // strips at all, so say so loudly — a silent "None" reads as a
+                    // vanished feature.
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
+                    ) {
+                        Text("Opens arc:", modifier = Modifier.padding(end = 8.dp))
+                        var menu by remember { mutableStateOf(false) }
+                        Box {
+                            PickerButton(
+                                text = arcs.firstOrNull { it.id == config.rootArcId }?.name ?: "None",
+                                onClick = { menu = true }
                             )
+                            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                                DropdownMenuItem(
+                                    text = { Text("None") },
+                                    onClick = { menu = false; update(config.copy(rootArcId = null)) }
+                                )
+                                arcs.forEach { a ->
+                                    DropdownMenuItem(
+                                        text = { Text(a.name) },
+                                        onClick = { menu = false; update(config.copy(rootArcId = a.id)) }
+                                    )
+                                }
+                            }
                         }
+                    }
+                    if (config.rootArcId == null) {
+                        Text(
+                            if (arcs.isEmpty()) {
+                                "No arc set — create one below, then pick it here to " +
+                                    "get the edge handles."
+                            } else {
+                                "No arc set — the edge handles are hidden until you " +
+                                    "pick one above."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+
+                    SliderGrid(
+                        specs = listOf(
+                            SliderSpec(
+                                "Position — ${config.positionPercent}%",
+                                config.positionPercent.toFloat(), 0f..100f
+                            ) { update(config.copy(positionPercent = it.toInt())) },
+                            SliderSpec(
+                                "Length — ${config.lengthDp} dp",
+                                config.lengthDp.toFloat(), 60f..480f
+                            ) { update(config.copy(lengthDp = it.toInt())) },
+                            SliderSpec(
+                                "Thickness — ${config.thicknessDp} dp",
+                                config.thicknessDp.toFloat(), 6f..48f
+                            ) { update(config.copy(thicknessDp = it.toInt())) },
+                            SliderSpec(
+                                "Arc size — ${config.radiusDp} dp",
+                                config.radiusDp.toFloat(), 100f..260f
+                            ) { update(config.copy(radiusDp = it.toInt())) },
+                            SliderSpec(
+                                "Start distance — ${config.startDistanceDp} dp",
+                                config.startDistanceDp.toFloat(), 0f..240f
+                            ) { update(config.copy(startDistanceDp = it.toInt())) }
+                        ),
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Arcs", style = MaterialTheme.typography.titleMedium)
+                        Button(onClick = { newArcDialog = true }) { Text("New arc") }
                     }
                 }
             }
-            if (config.rootArcId == null) {
-                Text(
-                    if (arcs.isEmpty()) {
-                        "No arc set — create one below, then pick it here to " +
-                            "get the edge handles."
-                    } else {
-                        "No arc set — the edge handles are hidden until you " +
-                            "pick one above."
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error
-                )
-            }
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        "Position — ${config.positionPercent}%",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    Slider(
-                        value = config.positionPercent.toFloat(),
-                        onValueChange = { update(config.copy(positionPercent = it.toInt())) },
-                        valueRange = 0f..100f
-                    )
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        "Length — ${config.lengthDp} dp",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    Slider(
-                        value = config.lengthDp.toFloat(),
-                        onValueChange = { update(config.copy(lengthDp = it.toInt())) },
-                        valueRange = 60f..480f
-                    )
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        "Thickness — ${config.thicknessDp} dp",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    Slider(
-                        value = config.thicknessDp.toFloat(),
-                        onValueChange = { update(config.copy(thicknessDp = it.toInt())) },
-                        valueRange = 6f..48f
-                    )
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        "Arc size — ${config.radiusDp} dp",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    Slider(
-                        value = config.radiusDp.toFloat(),
-                        onValueChange = { update(config.copy(radiusDp = it.toInt())) },
-                        valueRange = 100f..260f
-                    )
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        "Start distance — ${config.startDistanceDp} dp",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    Slider(
-                        value = config.startDistanceDp.toFloat(),
-                        onValueChange = { update(config.copy(startDistanceDp = it.toInt())) },
-                        valueRange = 0f..240f
-                    )
-                }
-            }
-
-            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("Arcs", style = MaterialTheme.typography.titleMedium)
-                Button(onClick = { newArcDialog = true }) { Text("New arc") }
-            }
 
             if (arcs.isEmpty()) {
-                Text(
-                    "No arcs yet.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.outline,
-                    modifier = Modifier.padding(top = 16.dp)
-                )
+                item(key = "empty") {
+                    Text(
+                        "No arcs yet.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.outline,
+                        modifier = Modifier.padding(top = 16.dp)
+                    )
+                }
             } else {
-                LazyColumn(modifier = Modifier.weight(1f).padding(top = 8.dp)) {
-                    items(arcs, key = { it.id }) { a ->
-                        val count = items.count { it.arcId == a.id }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { openArcId = a.id }
-                                .padding(vertical = 10.dp)
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(a.name, style = MaterialTheme.typography.bodyLarge)
-                                Text(
-                                    if (count == 1) "1 item" else "$count items",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.outline
-                                )
-                            }
-                            IconButton(onClick = { scope.launch { repo.deleteArc(a.id) } }) {
-                                Icon(Icons.Filled.Close, contentDescription = "Delete arc")
-                            }
+                items(arcs, key = { it.id }) { a ->
+                    val count = items.count { it.arcId == a.id }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { openArcId = a.id }
+                            .padding(vertical = 10.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(a.name, style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                if (count == 1) "1 item" else "$count items",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.outline
+                            )
+                        }
+                        IconButton(onClick = { scope.launch { repo.deleteArc(a.id) } }) {
+                            Icon(Icons.Filled.Close, contentDescription = "Delete arc")
                         }
                     }
                 }
@@ -508,7 +482,7 @@ class ArcActivity : ComponentActivity() {
             onDismissRequest = onDone,
             title = { Text(arcSlotText(arcName, slot)) },
             text = {
-                Column(modifier = Modifier.width(420.dp)) {
+                Column(modifier = Modifier.fillMaxWidth()) {
                     Text("Sub-arc", style = MaterialTheme.typography.titleSmall)
                     Text(
                         "If set, sliding here opens the sub-arc (and runs the " +
@@ -579,7 +553,12 @@ class ArcActivity : ComponentActivity() {
                                 .focusRequester(searchFocus)
                         )
                         LaunchedEffect(Unit) { searchFocus.requestFocus() }
-                        LazyColumn(modifier = Modifier.height(300.dp)) {
+                        // The dialog's fixed content above eats ~420dp; give
+                        // the list the rest so the buttons stay on-screen on
+                        // a phone.
+                        val listHeight = (LocalConfiguration.current.screenHeightDp.dp - 420.dp)
+                            .coerceIn(160.dp, 300.dp)
+                        LazyColumn(modifier = Modifier.height(listHeight)) {
                             grouped.forEach { (ctx, group) ->
                                 val isExpanded = searching || expandedGroups.contains(ctx?.id)
                                 item(key = "ctx-${ctx?.id ?: 0L}") {

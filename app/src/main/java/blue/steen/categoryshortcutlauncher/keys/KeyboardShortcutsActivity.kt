@@ -279,7 +279,10 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                     "Shortcuts" + (selectedContext?.let { id ->
                         contexts.firstOrNull { it.id == id }?.let { " in ${it.name}" } ?: ""
                     } ?: " (global)"),
-                    style = MaterialTheme.typography.titleMedium
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (selectedContext != null) {

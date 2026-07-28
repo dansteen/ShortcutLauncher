@@ -7,6 +7,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -43,6 +44,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import blue.steen.categoryshortcutlauncher.data.LauncherRepository
@@ -92,48 +94,55 @@ fun ArcSlotCompass(
     modifier: Modifier = Modifier
 ) {
     val order = intArrayOf(0, 7, 6, 5, 4) // N, NW, W, SW, S
-    val widthDp = 380.dp
-    val heightDp = 384.dp
-    val cell = 96.dp
-    val pivotX = 300.dp
-    val pivotY = heightDp / 2
-    val radius = 140.dp
-    val arcColor = MaterialTheme.colorScheme.outlineVariant
-    val density = LocalDensity.current
+    BoxWithConstraints(modifier = modifier) {
+        // Designed at 380dp wide; a phone dialog offers less, so shrink the
+        // whole compass uniformly rather than clipping its edges.
+        val scale = if (maxWidth < 380.dp) maxWidth / 380.dp else 1f
+        val widthDp = 380.dp * scale
+        val heightDp = 384.dp * scale
+        val cell = 96.dp * scale
+        val pivotX = 300.dp * scale
+        val pivotY = heightDp / 2
+        val radius = 140.dp * scale
+        val iconSize = 30.dp * scale
+        val arcColor = MaterialTheme.colorScheme.outlineVariant
+        val density = LocalDensity.current
 
-    Box(modifier = modifier.width(widthDp).height(heightDp)) {
-        Canvas(modifier = Modifier.matchParentSize()) {
-            val r = with(density) { radius.toPx() }
-            val cx = with(density) { pivotX.toPx() }
-            val cy = with(density) { pivotY.toPx() }
-            // West semicircle: S (down, 90°) sweeping 180° through W to N.
-            drawArc(
-                color = arcColor,
-                startAngle = 90f,
-                sweepAngle = 180f,
-                useCenter = false,
-                topLeft = Offset(cx - r, cy - r),
-                size = Size(r * 2, r * 2),
-                style = Stroke(width = with(density) { 2.dp.toPx() })
-            )
-            drawCircle(arcColor, radius = with(density) { 5.dp.toPx() }, center = Offset(cx, cy))
-        }
-        order.forEach { slot ->
-            val dx = ArcOverlayController.SLOT_DX[slot]
-            val dy = ArcOverlayController.SLOT_DY[slot]
-            Box(
-                modifier = Modifier
-                    .offset(
-                        x = pivotX + radius * dx - cell / 2,
-                        y = pivotY + radius * dy - cell / 2
-                    )
-                    .size(cell)
-            ) {
-                ArcSlotCell(
-                    slot = slot,
-                    display = slots[slot],
-                    onClick = { onSlot(slot) }
+        Box(modifier = Modifier.width(widthDp).height(heightDp)) {
+            Canvas(modifier = Modifier.matchParentSize()) {
+                val r = with(density) { radius.toPx() }
+                val cx = with(density) { pivotX.toPx() }
+                val cy = with(density) { pivotY.toPx() }
+                // West semicircle: S (down, 90°) sweeping 180° through W to N.
+                drawArc(
+                    color = arcColor,
+                    startAngle = 90f,
+                    sweepAngle = 180f,
+                    useCenter = false,
+                    topLeft = Offset(cx - r, cy - r),
+                    size = Size(r * 2, r * 2),
+                    style = Stroke(width = with(density) { 2.dp.toPx() })
                 )
+                drawCircle(arcColor, radius = with(density) { 5.dp.toPx() }, center = Offset(cx, cy))
+            }
+            order.forEach { slot ->
+                val dx = ArcOverlayController.SLOT_DX[slot]
+                val dy = ArcOverlayController.SLOT_DY[slot]
+                Box(
+                    modifier = Modifier
+                        .offset(
+                            x = pivotX + radius * dx - cell / 2,
+                            y = pivotY + radius * dy - cell / 2
+                        )
+                        .size(cell)
+                ) {
+                    ArcSlotCell(
+                        slot = slot,
+                        display = slots[slot],
+                        iconSize = iconSize,
+                        onClick = { onSlot(slot) }
+                    )
+                }
             }
         }
     }
@@ -143,6 +152,7 @@ fun ArcSlotCompass(
 private fun ArcSlotCell(
     slot: Int,
     display: ArcSlotDisplay?,
+    iconSize: Dp,
     onClick: () -> Unit
 ) {
     Column(
@@ -171,7 +181,7 @@ private fun ArcSlotCell(
             color = MaterialTheme.colorScheme.onSurface
         )
         if (display != null) {
-            ArcSlotIcon(display)
+            ArcSlotIcon(display, iconSize)
             display.childArcName?.let { name ->
                 Text(
                     "→ $name",
@@ -197,7 +207,7 @@ private fun ArcSlotCell(
  * label text as a last resort.
  */
 @Composable
-private fun ArcSlotIcon(display: ArcSlotDisplay) {
+private fun ArcSlotIcon(display: ArcSlotDisplay, iconSize: Dp = 30.dp) {
     val binding = display.binding
     val context = LocalContext.current
     val pkg = binding?.targetPackage
@@ -216,7 +226,7 @@ private fun ArcSlotIcon(display: ArcSlotDisplay) {
                     Image(
                         bitmap = icon,
                         contentDescription = display.label,
-                        modifier = Modifier.size(30.dp).clip(CircleShape)
+                        modifier = Modifier.size(iconSize).clip(CircleShape)
                     )
                 } else {
                     ArcSlotFallbackLabel(display.label)
@@ -240,7 +250,7 @@ private fun ArcSlotIcon(display: ArcSlotDisplay) {
                 Image(
                     bitmap = icon,
                     contentDescription = display.label,
-                    modifier = Modifier.size(30.dp)
+                    modifier = Modifier.size(iconSize)
                 )
             } else {
                 ArcSlotFallbackLabel(display.label)
@@ -252,7 +262,7 @@ private fun ArcSlotIcon(display: ArcSlotDisplay) {
                 Icon(
                     vector,
                     contentDescription = display.label,
-                    modifier = Modifier.size(28.dp),
+                    modifier = Modifier.size(iconSize - 2.dp),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             } else {
