@@ -242,6 +242,17 @@ class ArcActivity : ComponentActivity() {
                         valueRange = 6f..48f
                     )
                 }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "Arc size — ${config.radiusDp} dp",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Slider(
+                        value = config.radiusDp.toFloat(),
+                        onValueChange = { update(config.copy(radiusDp = it.toInt())) },
+                        valueRange = 100f..260f
+                    )
+                }
             }
 
             HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))

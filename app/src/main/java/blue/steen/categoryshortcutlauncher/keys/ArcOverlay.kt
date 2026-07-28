@@ -9,6 +9,7 @@ import android.graphics.PixelFormat
 import android.graphics.PointF
 import android.graphics.Rect
 import android.graphics.RectF
+import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
@@ -29,10 +30,12 @@ import kotlinx.coroutines.withContext
  *
  *  - Drag (edge strip): the strip owns the pointer stream. Selection only
  *    changes while the finger is inside the ring (between the dead zone and
- *    the pills' outer edge); passing through a pill to the outside freezes
- *    the selection until the finger comes back inside, so a flick-through
- *    keeps its target. Passing outward through a container pill fires its
- *    shortcut (no lift) and recenters on its child arc; lifting on a leaf
+ *    the pill centers); passing the pill's midpoint freezes the selection
+ *    until the finger comes back inside, so a flick-through keeps its
+ *    target. Passing outward through a container pill's midpoint fires its
+ *    shortcut (no lift) and recenters on its child arc, which zooms out
+ *    from that point — graphics only, so a finger faster than the
+ *    animation still selects against the final geometry. Lifting on a leaf
  *    fires it.
  *  - Tap (SHOW_ARC action): the overlay is touchable; tapping items walks
  *    or fires, tapping elsewhere dismisses.
@@ -50,14 +53,17 @@ class ArcOverlayController(
     private val density = context.resources.displayMetrics.density
 
     private val deadZonePx = 40 * density
-    private val menuRadiusPx = 150 * density
     private val pillRadiusPx = 38 * density
 
+    /** Arc size (center-to-pill-center), from the Launch arcs settings. */
+    var menuRadiusDp: Int = 150
+
     /**
-     * Outer edge of the ring: selection updates only inside it, and passing
-     * beyond it through a container pill commits into the child arc.
+     * Boundary of the ring: the pill centers. Selection updates only inside
+     * it, and crossing it outward through a container pill commits into the
+     * child arc.
      */
-    private val outerRadiusPx = menuRadiusPx + pillRadiusPx
+    private val menuRadiusPx: Float get() = menuRadiusDp * density
 
     private var view: ArcView? = null
     private var tapMode = false
@@ -87,13 +93,13 @@ class ArcOverlayController(
             highlighted = null
         } else {
             // Selection tracks the finger only inside the ring; beyond the
-            // pills' outer edge it stays frozen so flicking through an item
+            // pill midpoints it stays frozen so flicking through an item
             // keeps it selected no matter where the finger ends up.
-            if (dist <= outerRadiusPx) {
+            if (dist <= menuRadiusPx) {
                 highlighted = itemAt(dx, dy)
             }
             val item = highlighted
-            if (item != null && item.childArcId != null && dist >= outerRadiusPx &&
+            if (item != null && item.childArcId != null && dist >= menuRadiusPx &&
                 !itemsByArc[item.childArcId].isNullOrEmpty()
             ) {
                 // Trigger-through: container shortcuts fire without a lift.
@@ -101,6 +107,7 @@ class ArcOverlayController(
                 currentArcId = item.childArcId
                 center.set(x, y)
                 highlighted = null
+                v.startZoom()
             }
         }
         v.invalidate()
@@ -218,6 +225,18 @@ class ArcOverlayController(
         private val iconRect = RectF()
 
         /**
+         * Entering a child arc zooms its graphics out from the new center.
+         * Purely visual: hit-testing always uses the final geometry, so a
+         * finger outrunning the animation still selects correctly.
+         */
+        private var zoomStart = 0L
+
+        fun startZoom() {
+            zoomStart = SystemClock.uptimeMillis()
+            invalidate()
+        }
+
+        /**
          * Resolves each slot's visual: the shortcut's own icon (emoji drawn
          * as text, "file:" images as bitmaps — the arcSlots flow already
          * folded the context icon in for context switches), else the real
@@ -262,6 +281,18 @@ class ArcOverlayController(
         }
 
         override fun onDraw(canvas: Canvas) {
+            val t = if (zoomStart == 0L) {
+                1f
+            } else {
+                ((SystemClock.uptimeMillis() - zoomStart) / ZOOM_MS).coerceIn(0f, 1f)
+            }
+            val eased = 1f - (1f - t) * (1f - t)
+            val scale = 0.35f + 0.65f * eased
+            val zooming = scale < 1f
+            if (zooming) {
+                canvas.save()
+                canvas.scale(scale, scale, center.x, center.y)
+            }
             canvas.drawCircle(center.x, center.y, 7 * density, centerPaint)
             for (item in items()) {
                 if (item.slot !in 0..7) continue
@@ -304,6 +335,10 @@ class ArcOverlayController(
                     )
                 }
             }
+            if (zooming) {
+                canvas.restore()
+                postInvalidateOnAnimation()
+            }
         }
 
         private fun ellipsize(text: String): String =
@@ -328,7 +363,7 @@ class ArcOverlayController(
                     pillCenter(tapped, point)
                     center.set(point.x, point.y)
                     highlighted = null
-                    invalidate()
+                    startZoom()
                 }
                 else -> {
                     hide()
@@ -340,6 +375,8 @@ class ArcOverlayController(
     }
 
     companion object {
+        /** Child-arc zoom duration; very quick, graphics only. */
+        private const val ZOOM_MS = 110f
         private const val D = 0.70710677f
         val SLOT_DX = floatArrayOf(0f, D, 1f, D, 0f, -D, -1f, -D)
         val SLOT_DY = floatArrayOf(-1f, -D, 0f, D, 1f, D, 0f, -D)

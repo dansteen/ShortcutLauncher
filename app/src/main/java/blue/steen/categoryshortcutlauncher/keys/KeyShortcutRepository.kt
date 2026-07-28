@@ -184,7 +184,9 @@ class KeyShortcutRepository private constructor(context: Context) {
         val lengthDp: Int,
         val thicknessDp: Int,
         /** Arc opened by the edge strips; null disables them. */
-        val rootArcId: Long?
+        val rootArcId: Long?,
+        /** Distance from the arc's center to the pill centers. */
+        val radiusDp: Int
     )
 
     private val _arcArea = MutableStateFlow(loadArcArea())
@@ -196,7 +198,8 @@ class KeyShortcutRepository private constructor(context: Context) {
         positionPercent = prefs.getInt(PREF_ARC_POSITION, 30),
         lengthDp = prefs.getInt(PREF_ARC_LENGTH, 140),
         thicknessDp = prefs.getInt(PREF_ARC_THICKNESS, 10),
-        rootArcId = prefs.getLong(PREF_ARC_ROOT, -1L).takeIf { it >= 0 }
+        rootArcId = prefs.getLong(PREF_ARC_ROOT, -1L).takeIf { it >= 0 },
+        radiusDp = prefs.getInt(PREF_ARC_RADIUS, 150)
     )
 
     fun setArcArea(config: ArcAreaConfig) {
@@ -207,6 +210,7 @@ class KeyShortcutRepository private constructor(context: Context) {
             .putInt(PREF_ARC_LENGTH, config.lengthDp)
             .putInt(PREF_ARC_THICKNESS, config.thicknessDp)
             .putLong(PREF_ARC_ROOT, config.rootArcId ?: -1L)
+            .putInt(PREF_ARC_RADIUS, config.radiusDp)
             .apply()
         _arcArea.value = config
     }
@@ -346,6 +350,7 @@ class KeyShortcutRepository private constructor(context: Context) {
         private const val PREF_ARC_LENGTH = "arc_area_length"
         private const val PREF_ARC_THICKNESS = "arc_area_thickness"
         private const val PREF_ARC_ROOT = "arc_area_root_arc"
+        private const val PREF_ARC_RADIUS = "arc_area_radius"
 
         const val META_MASK = KeyEvent.META_CTRL_ON or KeyEvent.META_ALT_ON or
             KeyEvent.META_SHIFT_ON or KeyEvent.META_META_ON
