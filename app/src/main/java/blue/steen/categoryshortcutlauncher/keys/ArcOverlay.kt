@@ -296,6 +296,5 @@ class ArcOverlayController(
         val SLOT_DX = floatArrayOf(0f, D, 1f, D, 0f, -D, -1f, -D)
         val SLOT_DY = floatArrayOf(-1f, -D, 0f, D, 1f, D, 0f, -D)
         val MIRROR = intArrayOf(0, 7, 6, 5, 4, 3, 2, 1)
-        val SLOT_NAMES = arrayOf("N", "NE", "E", "SE", "S", "SW", "W", "NW")
     }
 }

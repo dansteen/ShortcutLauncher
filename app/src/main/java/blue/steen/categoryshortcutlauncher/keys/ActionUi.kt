@@ -409,10 +409,11 @@ fun TaskerTaskDialog(
 fun ContextLabel(
     icon: String?,
     text: String,
-    style: TextStyle = LocalTextStyle.current
+    style: TextStyle = LocalTextStyle.current,
+    modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    Row(verticalAlignment = Alignment.CenterVertically) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = modifier) {
         if (ContextIcons.isFile(icon)) {
             val bmp by produceState<ImageBitmap?>(null, icon) {
                 value = withContext(Dispatchers.IO) {

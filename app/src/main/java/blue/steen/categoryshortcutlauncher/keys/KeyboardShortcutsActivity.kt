@@ -4,6 +4,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -154,6 +155,9 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                             onEdit = { binding -> editor = EditorTarget(binding.contextId, binding) }
                         )
                     } else {
+                        // System back leaves the editor for the shortcuts
+                        // list, rather than closing the whole screen.
+                        BackHandler { editor = null }
                         BindingEditorScreen(repo = repo, target = target, onDone = { editor = null })
                     }
                 }
@@ -323,8 +327,8 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                             }
                             inArcs.forEach { item ->
                                 Text(
-                                    "◠ ${arcNames[item.arcId] ?: "Arc"} · " +
-                                        ArcOverlayController.SLOT_NAMES[item.slot],
+                                    "◠ ${arcNames[item.arcId] ?: "Arc"} " +
+                                        SLOT_ARROWS[item.slot],
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.primary
                                 )
@@ -726,8 +730,8 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                         arcRefs.forEach { ref ->
                             val (refArcId, refSlot) = ref
                             Text(
-                                "◠ ${arcs.firstOrNull { it.id == refArcId }?.name ?: "Arc"} · " +
-                                    ArcOverlayController.SLOT_NAMES[refSlot],
+                                "◠ ${arcs.firstOrNull { it.id == refArcId }?.name ?: "Arc"} " +
+                                    SLOT_ARROWS[refSlot],
                                 style = MaterialTheme.typography.titleMedium,
                                 color = MaterialTheme.colorScheme.primary
                             )
@@ -807,82 +811,67 @@ class KeyboardShortcutsActivity : ComponentActivity() {
         if (addingToArc) {
             var chosenArc by remember { mutableStateOf<ArcEntity?>(null) }
             val arcForSlots = chosenArc
-            AlertDialog(
-                onDismissRequest = { addingToArc = false },
-                title = {
-                    Text(arcForSlots?.let { "Which slot in ${it.name}?" } ?: "Add to which arc?")
-                },
-                text = {
-                    if (arcs.isEmpty()) {
-                        Text("Create an arc first (Launch arcs in settings).")
-                    } else if (arcForSlots == null) {
-                        LazyColumn(modifier = Modifier.heightIn(max = 300.dp)) {
-                            items(arcs, key = { it.id }) { a ->
-                                Text(
-                                    a.name,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { chosenArc = a }
-                                        .padding(vertical = 12.dp)
-                                )
-                            }
-                        }
-                    } else {
-                        // The five definable slots, with current occupants so
-                        // picking a taken slot is a deliberate replacement.
-                        Column {
-                            intArrayOf(0, 7, 6, 5, 4).forEach { slot ->
-                                val pending = arcRefs.contains(arcForSlots.id to slot)
-                                val occupant = arcItems.firstOrNull {
-                                    it.arcId == arcForSlots.id && it.slot == slot
-                                }
-                                val occupantText = when {
-                                    pending -> "this shortcut"
-                                    occupant != null -> occupant.label.ifBlank {
-                                        occupant.bindingId?.let { id ->
-                                            allBindings.firstOrNull { it.id == id }?.label
-                                        } ?: occupant.childArcId?.let { id ->
-                                            arcs.firstOrNull { it.id == id }?.name
-                                        }
-                                    } ?: "item"
-                                    else -> null
-                                }
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            val ref = arcForSlots.id to slot
-                                            if (!arcRefs.contains(ref)) arcRefs = arcRefs + ref
-                                            addingToArc = false
-                                        }
-                                        .padding(vertical = 10.dp)
-                                ) {
+            if (arcForSlots == null) {
+                AlertDialog(
+                    onDismissRequest = { addingToArc = false },
+                    title = { Text("Add to which arc?") },
+                    text = {
+                        if (arcs.isEmpty()) {
+                            Text("Create an arc first (Launch arcs in settings).")
+                        } else {
+                            LazyColumn(modifier = Modifier.heightIn(max = 300.dp)) {
+                                items(arcs, key = { it.id }) { a ->
                                     Text(
-                                        ArcOverlayController.SLOT_NAMES[slot],
-                                        style = MaterialTheme.typography.titleMedium,
-                                        modifier = Modifier.width(48.dp)
-                                    )
-                                    Text(
-                                        occupantText?.let { "Replaces $it" } ?: "Empty",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = if (occupantText == null) {
-                                            MaterialTheme.colorScheme.outline
-                                        } else {
-                                            MaterialTheme.colorScheme.error
-                                        }
+                                        a.name,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { chosenArc = a }
+                                            .padding(vertical = 12.dp)
                                     )
                                 }
                             }
                         }
+                    },
+                    confirmButton = {},
+                    dismissButton = {
+                        TextButton(onClick = { addingToArc = false }) { Text("Cancel") }
                     }
-                },
-                confirmButton = {},
-                dismissButton = {
-                    TextButton(onClick = { addingToArc = false }) { Text("Cancel") }
+                )
+            } else {
+                // Same compass popup as the arc editor, occupants shown in
+                // place — picking a taken slot replaces what's there.
+                val slotDisplays = remember(arcItems, allBindings, arcs, arcRefs, arcForSlots.id) {
+                    val map = HashMap<Int, ArcSlotDisplay>()
+                    arcItems.filter { it.arcId == arcForSlots.id }.forEach { item ->
+                        val childName = item.childArcId?.let { id ->
+                            arcs.firstOrNull { it.id == id }?.name
+                        }
+                        map[item.slot] = ArcSlotDisplay(
+                            label = item.label.ifBlank {
+                                item.bindingId?.let { id ->
+                                    allBindings.firstOrNull { it.id == id }?.label
+                                } ?: childName ?: ""
+                            },
+                            childArcName = childName
+                        )
+                    }
+                    arcRefs.filter { it.first == arcForSlots.id }.forEach { (_, s) ->
+                        map[s] = ArcSlotDisplay("This shortcut")
+                    }
+                    map
                 }
-            )
+                ArcSlotPickerDialog(
+                    title = "Which slot in ${arcForSlots.name}?",
+                    slots = slotDisplays,
+                    onSlot = { slot ->
+                        val ref = arcForSlots.id to slot
+                        if (!arcRefs.contains(ref)) arcRefs = arcRefs + ref
+                        addingToArc = false
+                    },
+                    onDismiss = { addingToArc = false }
+                )
+            }
         }
 
         if (choosingGesture) {

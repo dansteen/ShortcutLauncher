@@ -67,10 +67,13 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
 import blue.steen.categoryshortcutlauncher.keys.ArcEntity
 import blue.steen.categoryshortcutlauncher.keys.ArcItemEntity
-import blue.steen.categoryshortcutlauncher.keys.ArcOverlayController
+import blue.steen.categoryshortcutlauncher.keys.ArcSlotDisplay
+import blue.steen.categoryshortcutlauncher.keys.ArcSlotPickerDialog
+import blue.steen.categoryshortcutlauncher.keys.ContextLabel
 import blue.steen.categoryshortcutlauncher.keys.GestureThumbnail
-import blue.steen.categoryshortcutlauncher.keys.KeyBindingEntity
+import blue.steen.categoryshortcutlauncher.keys.KeyContextEntity
 import blue.steen.categoryshortcutlauncher.keys.KeyShortcutRepository
+import blue.steen.categoryshortcutlauncher.keys.SLOT_ARROWS
 import blue.steen.categoryshortcutlauncher.ui.SettingsTheme
 import kotlinx.coroutines.launch
 
@@ -87,16 +90,7 @@ class ArcActivity : ComponentActivity() {
         setContent {
             SettingsTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
-                    var editingArc by remember { mutableStateOf<Long?>(null) }
-                    val arc = editingArc
-                    if (arc == null) {
-                        ArcListScreen(onEdit = { editingArc = it.id })
-                    } else {
-                        // System back leaves the slot editor for the arc list,
-                        // rather than closing the whole screen.
-                        BackHandler { editingArc = null }
-                        ArcSlotEditor(arcId = arc, onDone = { editingArc = null })
-                    }
+                    ArcListScreen()
                 }
             }
         }
@@ -116,13 +110,17 @@ class ArcActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun ArcListScreen(onEdit: (ArcEntity) -> Unit) {
+    private fun ArcListScreen() {
         val repo = remember { KeyShortcutRepository.get(this) }
         val scope = rememberCoroutineScope()
         val arcs by repo.observeArcs().collectAsState(emptyList())
         val items by repo.observeArcItems().collectAsState(emptyList())
+        val bindings by repo.observeBindings().collectAsState(emptyList())
         var config by remember { mutableStateOf(repo.arcArea.value) }
         var newArcDialog by remember { mutableStateOf(false) }
+        var openArcId by remember { mutableStateOf<Long?>(null) }
+        var editSlot by remember { mutableStateOf<Int?>(null) }
+        var renaming by remember { mutableStateOf(false) }
 
         fun update(new: KeyShortcutRepository.ArcAreaConfig) {
             config = new
@@ -267,7 +265,7 @@ class ArcActivity : ComponentActivity() {
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { onEdit(a) }
+                                .clickable { openArcId = a.id }
                                 .padding(vertical = 10.dp)
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
@@ -323,216 +321,74 @@ class ArcActivity : ComponentActivity() {
                 }
             )
         }
-    }
 
-    @Composable
-    private fun ArcSlotEditor(arcId: Long, onDone: () -> Unit) {
-        val repo = remember { KeyShortcutRepository.get(this) }
-        val arcs by repo.observeArcs().collectAsState(emptyList())
-        val allItems by repo.observeArcItems().collectAsState(emptyList())
-        val bindings by repo.observeBindings().collectAsState(emptyList())
-        val arc = arcs.firstOrNull { it.id == arcId }
-        val itemsBySlot = remember(allItems, arcId) {
-            allItems.filter { it.arcId == arcId }.associateBy { it.slot }
-        }
-        val bindingLabel = remember(bindings) {
-            { id: Long -> bindings.firstOrNull { it.id == id }?.label }
-        }
-        var editSlot by remember { mutableStateOf<Int?>(null) }
-        var renaming by remember { mutableStateOf(false) }
-
-        Column(
-            modifier = Modifier.fillMaxSize().statusBarsPadding().padding(16.dp)
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onDone) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                }
-                Text(
-                    arc?.name ?: "Arc",
-                    style = MaterialTheme.typography.titleLarge
-                )
-                IconButton(onClick = { renaming = true }) {
-                    Icon(Icons.Filled.Edit, contentDescription = "Rename arc")
+        // Tapping an arc opens the compass popup; tapping a slot stacks the
+        // slot config dialog on top, so closing it lands back on the compass.
+        val openArc = arcs.firstOrNull { it.id == openArcId }
+        if (openArc != null) {
+            val slotDisplays = remember(items, bindings, arcs, openArc.id) {
+                items.filter { it.arcId == openArc.id }.associate { item ->
+                    val childName = item.childArcId?.let { id ->
+                        arcs.firstOrNull { it.id == id }?.name
+                    }
+                    item.slot to ArcSlotDisplay(
+                        label = item.label.ifBlank {
+                            item.bindingId?.let { id ->
+                                bindings.firstOrNull { it.id == id }?.label
+                            } ?: childName ?: ""
+                        },
+                        childArcName = childName
+                    )
                 }
             }
-            Text(
-                "Tap a slot to set what it launches. The arc opens toward the " +
-                    "screen; slots keep their direction so paths are memorable. " +
-                    "Opening from the opposite edge mirrors them automatically.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.outline,
-                modifier = Modifier.padding(bottom = 12.dp)
-            )
-
-            HalfArcEditor(
-                itemsBySlot = itemsBySlot,
-                arcName = { id -> arcs.firstOrNull { it.id == id }?.name },
-                bindingLabel = bindingLabel,
+            ArcSlotPickerDialog(
+                title = openArc.name,
+                slots = slotDisplays,
                 onSlot = { editSlot = it },
-                modifier = Modifier.align(Alignment.CenterHorizontally)
+                onDismiss = { openArcId = null; editSlot = null },
+                titleAction = {
+                    IconButton(onClick = { renaming = true }) {
+                        Icon(Icons.Filled.Edit, contentDescription = "Rename arc")
+                    }
+                }
             )
-        }
 
-        editSlot?.let { slot ->
-            SlotShortcutDialog(
-                repo = repo,
-                arcId = arcId,
-                slot = slot,
-                existing = itemsBySlot[slot],
-                arcs = arcs.filter { it.id != arcId },
-                onDone = { editSlot = null }
-            )
-        }
-
-        if (renaming) {
-            var name by remember(arc) { mutableStateOf(arc?.name ?: "") }
-            AlertDialog(
-                onDismissRequest = { renaming = false },
-                title = { Text("Rename arc") },
-                text = {
-                    OutlinedTextField(
-                        value = name,
-                        onValueChange = { name = it },
-                        singleLine = true,
-                        label = { Text("Name") }
-                    )
-                },
-                confirmButton = {
-                    TextButton(
-                        enabled = name.isNotBlank(),
-                        onClick = {
-                            lifecycleScope.launch { repo.renameArc(arcId, name.trim()) }
-                            renaming = false
-                        }
-                    ) { Text("Save") }
-                },
-                dismissButton = { TextButton(onClick = { renaming = false }) { Text("Cancel") } }
-            )
-        }
-    }
-
-    /**
-     * The definable (west) half of the arc, laid out as an actual arc: the
-     * five reachable slots — N, NW, W, SW, S — sit at their true compass
-     * angles around a pivot on the right, mirroring the runtime menu. The
-     * east half is intentionally omitted (unreachable when dragging in from
-     * the right edge; the left edge mirrors these).
-     */
-    @Composable
-    private fun HalfArcEditor(
-        itemsBySlot: Map<Int, ArcItemEntity>,
-        arcName: (Long) -> String?,
-        bindingLabel: (Long) -> String?,
-        onSlot: (Int) -> Unit,
-        modifier: Modifier = Modifier
-    ) {
-        val slots = intArrayOf(0, 7, 6, 5, 4) // N, NW, W, SW, S
-        val widthDp = 380.dp
-        val heightDp = 384.dp
-        val cell = 96.dp
-        val pivotX = 300.dp
-        val pivotY = heightDp / 2
-        val radius = 140.dp
-        val arcColor = MaterialTheme.colorScheme.outlineVariant
-        val density = LocalDensity.current
-
-        Box(modifier = modifier.width(widthDp).height(heightDp)) {
-            Canvas(modifier = Modifier.matchParentSize()) {
-                val r = with(density) { radius.toPx() }
-                val cx = with(density) { pivotX.toPx() }
-                val cy = with(density) { pivotY.toPx() }
-                // West semicircle: S (down, 90°) sweeping 180° through W to N.
-                drawArc(
-                    color = arcColor,
-                    startAngle = 90f,
-                    sweepAngle = 180f,
-                    useCenter = false,
-                    topLeft = Offset(cx - r, cy - r),
-                    size = Size(r * 2, r * 2),
-                    style = Stroke(width = with(density) { 2.dp.toPx() })
+            editSlot?.let { slot ->
+                SlotShortcutDialog(
+                    repo = repo,
+                    arcId = openArc.id,
+                    slot = slot,
+                    existing = items.firstOrNull { it.arcId == openArc.id && it.slot == slot },
+                    arcs = arcs.filter { it.id != openArc.id },
+                    onDone = { editSlot = null }
                 )
-                drawCircle(arcColor, radius = with(density) { 5.dp.toPx() }, center = Offset(cx, cy))
             }
-            slots.forEach { slot ->
-                val dx = ArcOverlayController.SLOT_DX[slot]
-                val dy = ArcOverlayController.SLOT_DY[slot]
-                Box(
-                    modifier = Modifier
-                        .offset(
-                            x = pivotX + radius * dx - cell / 2,
-                            y = pivotY + radius * dy - cell / 2
+
+            if (renaming) {
+                var name by remember(openArc) { mutableStateOf(openArc.name) }
+                AlertDialog(
+                    onDismissRequest = { renaming = false },
+                    title = { Text("Rename arc") },
+                    text = {
+                        OutlinedTextField(
+                            value = name,
+                            onValueChange = { name = it },
+                            singleLine = true,
+                            label = { Text("Name") }
                         )
-                        .size(cell)
-                ) {
-                    ArcSlotCell(
-                        slot = slot,
-                        item = itemsBySlot[slot],
-                        arcName = arcName,
-                        bindingLabel = bindingLabel,
-                        onClick = { onSlot(slot) }
-                    )
-                }
-            }
-        }
-    }
-
-    @Composable
-    private fun ArcSlotCell(
-        slot: Int,
-        item: ArcItemEntity?,
-        arcName: (Long) -> String?,
-        bindingLabel: (Long) -> String?,
-        onClick: () -> Unit
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .clickable(onClick = onClick)
-                .border(
-                    1.dp,
-                    MaterialTheme.colorScheme.outlineVariant,
-                    CircleShape
-                )
-                .background(
-                    if (item != null) MaterialTheme.colorScheme.primaryContainer
-                    else MaterialTheme.colorScheme.surface,
-                    CircleShape
-                )
-                .padding(6.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
-        ) {
-            Text(
-                ArcOverlayController.SLOT_NAMES[slot],
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.outline
-            )
-            if (item != null) {
-                Text(
-                    item.label.ifBlank {
-                        item.bindingId?.let(bindingLabel)
-                            ?: item.childArcId?.let(arcName) ?: ""
                     },
-                    style = MaterialTheme.typography.labelMedium,
-                    maxLines = 2,
-                    textAlign = TextAlign.Center,
-                    overflow = TextOverflow.Ellipsis
-                )
-                item.childArcId?.let { id ->
-                    Text(
-                        "→ ${arcName(id) ?: "arc"}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            } else {
-                Icon(
-                    Icons.Filled.Add,
-                    contentDescription = "Add",
-                    tint = MaterialTheme.colorScheme.outlineVariant
+                    confirmButton = {
+                        TextButton(
+                            enabled = name.isNotBlank(),
+                            onClick = {
+                                lifecycleScope.launch { repo.renameArc(openArc.id, name.trim()) }
+                                renaming = false
+                            }
+                        ) { Text("Save") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { renaming = false }) { Text("Cancel") }
+                    }
                 )
             }
         }
@@ -563,9 +419,16 @@ class ArcActivity : ComponentActivity() {
         var query by remember { mutableStateOf("") }
 
         val selected = bindings.firstOrNull { it.id == bindingId }
-        val shown = remember(bindings, query) {
-            bindings.filter { it.label.contains(query.trim(), ignoreCase = true) }
+        // Shortcuts grouped under their context (Global first), so the list
+        // reads like the Shortcuts screen.
+        val grouped = remember(bindings, contexts, query) {
+            val q = query.trim()
+            val matching = bindings
+                .filter { it.label.contains(q, ignoreCase = true) }
                 .sortedBy { it.label.lowercase() }
+            (listOf<KeyContextEntity?>(null) + contexts)
+                .map { ctx -> ctx to matching.filter { it.contextId == ctx?.id } }
+                .filter { it.second.isNotEmpty() }
         }
         val effectiveLabel = label.ifBlank {
             selected?.label ?: arcs.firstOrNull { it.id == childArcId }?.name ?: ""
@@ -573,16 +436,9 @@ class ArcActivity : ComponentActivity() {
         // A slot needs somewhere to go: a shortcut, a sub-arc, or both.
         val canSave = bindingId != null || childArcId != null
 
-        fun triggerText(b: KeyBindingEntity): String {
-            val parts = mutableListOf<String>()
-            b.keyCode?.let { parts += KeyShortcutRepository.comboLabel(it, b.metaMask ?: 0) }
-            contexts.firstOrNull { it.id == b.contextId }?.let { parts += "in ${it.name}" }
-            return parts.joinToString(" · ")
-        }
-
         AlertDialog(
             onDismissRequest = onDone,
-            title = { Text("Slot ${ArcOverlayController.SLOT_NAMES[slot]}") },
+            title = { Text("Slot ${SLOT_ARROWS[slot]}") },
             text = {
                 Column(modifier = Modifier.width(420.dp)) {
                     Text("Sub-arc", style = MaterialTheme.typography.titleSmall)
@@ -652,36 +508,47 @@ class ArcActivity : ComponentActivity() {
                             modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)
                         )
                         LazyColumn(modifier = Modifier.height(300.dp)) {
-                            items(shown, key = { it.id }) { b ->
-                                val isSelected = b.id == bindingId
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { bindingId = b.id }
-                                        .background(
-                                            if (isSelected) {
-                                                MaterialTheme.colorScheme.primaryContainer
-                                            } else {
-                                                MaterialTheme.colorScheme.surface
-                                            },
-                                            RoundedCornerShape(8.dp)
-                                        )
-                                        .padding(horizontal = 8.dp, vertical = 6.dp)
-                                ) {
-                                    gestureStrokes[b.gestureId]?.let {
-                                        GestureThumbnail(it, size = 24.dp)
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                    }
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(b.label, style = MaterialTheme.typography.bodyLarge)
-                                        val subtitle = triggerText(b)
-                                        if (subtitle.isNotEmpty()) {
-                                            Text(
-                                                subtitle,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.outline
+                            grouped.forEach { (ctx, group) ->
+                                item(key = "ctx-${ctx?.id ?: 0L}") {
+                                    ContextLabel(
+                                        ctx?.icon,
+                                        ctx?.name ?: "Global",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        modifier = Modifier.padding(top = 8.dp, bottom = 2.dp)
+                                    )
+                                }
+                                items(group, key = { it.id }) { b ->
+                                    val isSelected = b.id == bindingId
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { bindingId = b.id }
+                                            .background(
+                                                if (isSelected) {
+                                                    MaterialTheme.colorScheme.primaryContainer
+                                                } else {
+                                                    MaterialTheme.colorScheme.surface
+                                                },
+                                                RoundedCornerShape(8.dp)
                                             )
+                                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                                    ) {
+                                        gestureStrokes[b.gestureId]?.let {
+                                            GestureThumbnail(it, size = 24.dp)
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                        }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(b.label, style = MaterialTheme.typography.bodyLarge)
+                                            b.keyCode?.let {
+                                                Text(
+                                                    KeyShortcutRepository.comboLabel(
+                                                        it, b.metaMask ?: 0
+                                                    ),
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.outline
+                                                )
+                                            }
                                         }
                                     }
                                 }
