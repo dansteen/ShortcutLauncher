@@ -1,6 +1,7 @@
 package blue.steen.categoryshortcutlauncher.keys
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -23,22 +24,39 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import blue.steen.categoryshortcutlauncher.data.LauncherRepository
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /** Arrow glyphs for the compass slots (0=N .. 7=NW). */
 val SLOT_ARROWS = arrayOf("↑", "↗", "→", "↘", "↓", "↙", "←", "↖")
 
-/** What one slot shows in the compass picker. */
+/**
+ * What one slot shows in the compass picker. The cell renders an icon for
+ * the shortcut ([binding] resolves it: app icon for launches, context icon
+ * for context switches, the catalog glyph otherwise); [label] is the
+ * fallback when no icon applies (and the content description).
+ */
 data class ArcSlotDisplay(
     val label: String,
+    val binding: KeyBindingEntity? = null,
+    val contextIcon: String? = null,
     val childArcName: String? = null
 )
 
@@ -127,19 +145,15 @@ private fun ArcSlotCell(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
+        // The direction is the primary information: big and bold.
         Text(
             SLOT_ARROWS[slot],
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.outline
+            style = MaterialTheme.typography.headlineSmall,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurface
         )
         if (display != null) {
-            Text(
-                display.label,
-                style = MaterialTheme.typography.labelMedium,
-                maxLines = 2,
-                textAlign = TextAlign.Center,
-                overflow = TextOverflow.Ellipsis
-            )
+            ArcSlotIcon(display)
             display.childArcName?.let { name ->
                 Text(
                     "→ $name",
@@ -157,6 +171,90 @@ private fun ArcSlotCell(
             )
         }
     }
+}
+
+/**
+ * The shortcut's icon: real app icon for launches, the context's icon
+ * (emoji or image) for context switches, the catalog glyph for other
+ * actions, the label text as a last resort.
+ */
+@Composable
+private fun ArcSlotIcon(display: ArcSlotDisplay) {
+    val binding = display.binding
+    val context = LocalContext.current
+    val pkg = binding?.targetPackage
+    val cls = binding?.targetClass
+    when {
+        binding?.actionType == KeyActionType.LAUNCH && pkg != null && cls != null -> {
+            val bmp by produceState<ImageBitmap?>(null, pkg, cls) {
+                value = withContext(Dispatchers.IO) {
+                    try {
+                        LauncherRepository.get(context).inventory.appIcon(pkg, cls)
+                    } catch (e: Exception) {
+                        null
+                    }
+                }
+            }
+            val icon = bmp
+            if (icon != null) {
+                Image(
+                    bitmap = icon,
+                    contentDescription = display.label,
+                    modifier = Modifier.size(30.dp)
+                )
+            } else {
+                ArcSlotFallbackLabel(display.label)
+            }
+        }
+        binding?.actionType == KeyActionType.CONTEXT && display.contextIcon != null -> {
+            val contextIcon = display.contextIcon
+            if (ContextIcons.isFile(contextIcon)) {
+                val bmp by produceState<ImageBitmap?>(null, contextIcon) {
+                    value = withContext(Dispatchers.IO) {
+                        ContextIcons.bitmapFor(context, contextIcon)?.asImageBitmap()
+                    }
+                }
+                val icon = bmp
+                if (icon != null) {
+                    Image(
+                        bitmap = icon,
+                        contentDescription = display.label,
+                        modifier = Modifier.size(30.dp).clip(CircleShape)
+                    )
+                } else {
+                    ArcSlotFallbackLabel(display.label)
+                }
+            } else {
+                Text(contextIcon, style = MaterialTheme.typography.titleLarge)
+            }
+        }
+        binding != null -> {
+            val vector = ActionCatalog.defFor(binding.actionType)?.icon
+            if (vector != null) {
+                Icon(
+                    vector,
+                    contentDescription = display.label,
+                    modifier = Modifier.size(28.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                ArcSlotFallbackLabel(display.label)
+            }
+        }
+        display.label.isNotBlank() && display.childArcName == null ->
+            ArcSlotFallbackLabel(display.label)
+    }
+}
+
+@Composable
+private fun ArcSlotFallbackLabel(label: String) {
+    Text(
+        label,
+        style = MaterialTheme.typography.labelMedium,
+        maxLines = 1,
+        textAlign = TextAlign.Center,
+        overflow = TextOverflow.Ellipsis
+    )
 }
 
 /**

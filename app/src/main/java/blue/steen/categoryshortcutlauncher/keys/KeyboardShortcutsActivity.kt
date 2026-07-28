@@ -841,17 +841,24 @@ class KeyboardShortcutsActivity : ComponentActivity() {
             } else {
                 // Same compass popup as the arc editor, occupants shown in
                 // place — picking a taken slot replaces what's there.
-                val slotDisplays = remember(arcItems, allBindings, arcs, arcRefs, arcForSlots.id) {
+                val slotDisplays = remember(
+                    arcItems, allBindings, arcs, contexts, arcRefs, arcForSlots.id
+                ) {
                     val map = HashMap<Int, ArcSlotDisplay>()
                     arcItems.filter { it.arcId == arcForSlots.id }.forEach { item ->
                         val childName = item.childArcId?.let { id ->
                             arcs.firstOrNull { it.id == id }?.name
                         }
+                        val itemBinding = item.bindingId?.let { id ->
+                            allBindings.firstOrNull { it.id == id }
+                        }
                         map[item.slot] = ArcSlotDisplay(
                             label = item.label.ifBlank {
-                                item.bindingId?.let { id ->
-                                    allBindings.firstOrNull { it.id == id }?.label
-                                } ?: childName ?: ""
+                                itemBinding?.label ?: childName ?: ""
+                            },
+                            binding = itemBinding,
+                            contextIcon = itemBinding?.targetContextId?.let { id ->
+                                contexts.firstOrNull { it.id == id }?.icon
                             },
                             childArcName = childName
                         )
