@@ -327,19 +327,22 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                             }
                             inArcs.forEach { item ->
                                 Text(
-                                    "◠ ${arcNames[item.arcId] ?: "Arc"} " +
-                                        SLOT_ARROWS[item.slot],
-                                    style = MaterialTheme.typography.labelSmall,
+                                    arcSlotText("◠ ${arcNames[item.arcId] ?: "Arc"}", item.slot),
+                                    style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.primary
                                 )
                             }
                         }
-                        Text(
-                            (if (binding.actionType == KeyActionType.CONTEXT) "Activate " else "") + binding.label,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.outline,
-                            modifier = Modifier.weight(0.5f)
-                        )
+                        Row(modifier = Modifier.weight(0.5f)) {
+                            ContextLabel(
+                                binding.icon,
+                                (if (binding.actionType == KeyActionType.CONTEXT) "Activate " else "") +
+                                    binding.label,
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    color = MaterialTheme.colorScheme.outline
+                                )
+                            )
+                        }
                         IconButton(onClick = { scope.launch { repo.deleteBinding(binding.id) } }) {
                             Icon(Icons.Filled.Close, contentDescription = "Delete binding")
                         }
@@ -462,6 +465,21 @@ class KeyboardShortcutsActivity : ComponentActivity() {
         var gestureId by remember { mutableStateOf(existing?.gestureId) }
         var choosingGesture by remember { mutableStateOf(false) }
         var creatingGesture by remember { mutableStateOf(false) }
+
+        // Optional icon (emoji or imported image) shown wherever the
+        // shortcut appears visually — arc pills, compass cells, lists.
+        var iconSpec by remember { mutableStateOf(existing?.icon) }
+        var iconDialog by remember { mutableStateOf(false) }
+        val iconCommitted = remember { mutableStateOf(false) }
+        fun discardTransientIcon(candidate: String?) {
+            // An image imported in this editor only becomes owned on save.
+            if (ContextIcons.isFile(candidate) && candidate != existing?.icon) {
+                ContextIcons.delete(this@KeyboardShortcutsActivity, candidate)
+            }
+        }
+        DisposableEffect(Unit) {
+            onDispose { if (!iconCommitted.value) discardTransientIcon(iconSpec) }
+        }
         var actionType by remember { mutableStateOf(existing?.actionType ?: "") }
         var selectedApp by remember {
             mutableStateOf(
@@ -600,6 +618,7 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                         val title = ActionCatalog.all.first { it.type == actionType }.title
                         val removedArcRefs = originalArcRefs - arcRefs.toSet()
                         val addedArcRefs = arcRefs - originalArcRefs.toSet()
+                        iconCommitted.value = true
                         // Persist on the activity scope: onDone() disposes this
                         // screen, which would cancel a screen-scoped launch
                         // mid-write.
@@ -611,6 +630,7 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                                     keyCode = key?.first,
                                     metaMask = key?.second,
                                     gestureId = gestureId,
+                                    icon = iconSpec,
                                     actionType = actionType,
                                     targetPackage = when (actionType) {
                                         KeyActionType.LAUNCH -> app?.pkg
@@ -730,8 +750,10 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                         arcRefs.forEach { ref ->
                             val (refArcId, refSlot) = ref
                             Text(
-                                "◠ ${arcs.firstOrNull { it.id == refArcId }?.name ?: "Arc"} " +
-                                    SLOT_ARROWS[refSlot],
+                                arcSlotText(
+                                    "◠ ${arcs.firstOrNull { it.id == refArcId }?.name ?: "Arc"}",
+                                    refSlot
+                                ),
                                 style = MaterialTheme.typography.titleMedium,
                                 color = MaterialTheme.colorScheme.primary
                             )
@@ -744,6 +766,36 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                             }
                         }
                     }
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(onClick = { iconDialog = true }) { Text("Choose icon") }
+                Spacer(modifier = Modifier.width(12.dp))
+                if (iconSpec != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        ContextLabel(
+                            iconSpec,
+                            "Shown on arc pills and in lists",
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                    }
+                    TextButton(onClick = {
+                        discardTransientIcon(iconSpec)
+                        iconSpec = null
+                    }) { Text("Clear") }
+                } else {
+                    Text(
+                        "No icon — arcs use the app or context icon",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.outline,
+                        modifier = Modifier.weight(1f)
+                    )
                 }
             }
 
@@ -808,6 +860,18 @@ class KeyboardShortcutsActivity : ComponentActivity() {
             )
         }
 
+        if (iconDialog) {
+            IconPickDialog(
+                current = iconSpec,
+                onPick = { picked ->
+                    discardTransientIcon(iconSpec)
+                    iconSpec = picked
+                    iconDialog = false
+                },
+                onCancel = { iconDialog = false }
+            )
+        }
+
         if (addingToArc) {
             var chosenArc by remember { mutableStateOf<ArcEntity?>(null) }
             val arcForSlots = chosenArc
@@ -857,9 +921,10 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                                 itemBinding?.label ?: childName ?: ""
                             },
                             binding = itemBinding,
-                            contextIcon = itemBinding?.targetContextId?.let { id ->
-                                contexts.firstOrNull { it.id == id }?.icon
-                            },
+                            icon = itemBinding?.icon
+                                ?: itemBinding?.targetContextId?.let { id ->
+                                    contexts.firstOrNull { it.id == id }?.icon
+                                },
                             childArcName = childName
                         )
                     }
@@ -1032,6 +1097,72 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                 }
             )
         }
+    }
+
+    /**
+     * Pick a shortcut's icon: an emoji from the shared set or an imported
+     * image. One tap picks and closes; the caller owns transient-file
+     * cleanup for replaced imports.
+     */
+    @OptIn(ExperimentalLayoutApi::class)
+    @Composable
+    private fun IconPickDialog(
+        current: String?,
+        onPick: (String?) -> Unit,
+        onCancel: () -> Unit
+    ) {
+        val scope = rememberCoroutineScope()
+        val imagePicker = rememberLauncherForActivityResult(
+            ActivityResultContracts.PickVisualMedia()
+        ) { uri ->
+            if (uri != null) scope.launch {
+                val imported = withContext(Dispatchers.IO) {
+                    ContextIcons.import(this@KeyboardShortcutsActivity, uri)
+                }
+                if (imported != null) onPick(imported)
+            }
+        }
+        AlertDialog(
+            onDismissRequest = onCancel,
+            title = { Text("Shortcut icon") },
+            text = {
+                Column {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        contextIconChoices.forEach { choice ->
+                            Text(
+                                choice,
+                                style = MaterialTheme.typography.headlineSmall,
+                                modifier = Modifier
+                                    .background(
+                                        if (current == choice) {
+                                            MaterialTheme.colorScheme.primaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.surface
+                                        },
+                                        RoundedCornerShape(8.dp)
+                                    )
+                                    .clickable { onPick(choice) }
+                                    .padding(6.dp)
+                            )
+                        }
+                    }
+                    Row(modifier = Modifier.padding(top = 8.dp)) {
+                        TextButton(onClick = {
+                            imagePicker.launch(
+                                PickVisualMediaRequest(
+                                    ActivityResultContracts.PickVisualMedia.ImageOnly
+                                )
+                            )
+                        }) { Text("Choose image…") }
+                        if (current != null) {
+                            TextButton(onClick = { onPick(null) }) { Text("Remove icon") }
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = onCancel) { Text("Cancel") } }
+        )
     }
 
     /** Create/edit a context: name plus an optional emoji icon for the activation flash. */

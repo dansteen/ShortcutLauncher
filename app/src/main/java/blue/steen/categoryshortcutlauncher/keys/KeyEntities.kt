@@ -92,7 +92,9 @@ data class GestureEntity(
  * gesture ([gestureId]). Parameter use by action type: LAUNCH ->
  * targetPackage/targetClass; CONTEXT -> targetContextId; APP_SHORTCUT ->
  * targetPackage + argument (shortcut id); TASKER -> argument (task name);
- * OPEN_URL -> argument (url); the rest are parameterless.
+ * OPEN_URL -> argument (url); the rest are parameterless. [icon] is an
+ * optional emoji or "file:<name>" image (see [ContextIcons]) shown
+ * wherever the shortcut appears visually (arc pills, lists).
  */
 @Entity(tableName = "key_bindings")
 data class KeyBindingEntity(
@@ -106,7 +108,8 @@ data class KeyBindingEntity(
     val targetContextId: Long?,
     val label: String,
     val argument: String? = null,
-    val gestureId: Long? = null
+    val gestureId: Long? = null,
+    val icon: String? = null
 )
 
 @Dao
@@ -144,6 +147,9 @@ interface KeyDao {
     /** REPLACE so saving an edited binding (same id) updates it in place. */
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertBinding(binding: KeyBindingEntity): Long
+
+    @Query("SELECT icon FROM key_bindings WHERE id = :id")
+    suspend fun getBindingIcon(id: Long): String?
 
     @Query("DELETE FROM key_bindings WHERE id = :id")
     suspend fun deleteBinding(id: Long)

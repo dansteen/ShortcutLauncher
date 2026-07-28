@@ -36,10 +36,15 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import blue.steen.categoryshortcutlauncher.data.LauncherRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -48,15 +53,28 @@ import kotlinx.coroutines.withContext
 val SLOT_ARROWS = arrayOf("↑", "↗", "→", "↘", "↓", "↙", "←", "↖")
 
 /**
- * What one slot shows in the compass picker. The cell renders an icon for
- * the shortcut ([binding] resolves it: app icon for launches, context icon
- * for context switches, the catalog glyph otherwise); [label] is the
- * fallback when no icon applies (and the content description).
+ * [prefix] followed by the slot's direction arrow, with the arrow bold and
+ * enlarged — the direction is the primary information wherever it appears.
+ */
+fun arcSlotText(prefix: String, slot: Int): AnnotatedString = buildAnnotatedString {
+    append(prefix)
+    append(" ")
+    withStyle(SpanStyle(fontWeight = FontWeight.Bold, fontSize = 1.5.em)) {
+        append(SLOT_ARROWS[slot])
+    }
+}
+
+/**
+ * What one slot shows in the compass picker. The cell renders an icon:
+ * [icon] (the shortcut's own emoji/image, or its target context's) wins,
+ * else [binding] resolves one (app icon for launches, the catalog glyph
+ * otherwise); [label] is the fallback when no icon applies (and the
+ * content description).
  */
 data class ArcSlotDisplay(
     val label: String,
     val binding: KeyBindingEntity? = null,
-    val contextIcon: String? = null,
+    val icon: String? = null,
     val childArcName: String? = null
 )
 
@@ -174,9 +192,9 @@ private fun ArcSlotCell(
 }
 
 /**
- * The shortcut's icon: real app icon for launches, the context's icon
- * (emoji or image) for context switches, the catalog glyph for other
- * actions, the label text as a last resort.
+ * The shortcut's icon: its own emoji/image (or its context's) first, the
+ * real app icon for launches, the catalog glyph for other actions, the
+ * label text as a last resort.
  */
 @Composable
 private fun ArcSlotIcon(display: ArcSlotDisplay) {
@@ -185,6 +203,28 @@ private fun ArcSlotIcon(display: ArcSlotDisplay) {
     val pkg = binding?.targetPackage
     val cls = binding?.targetClass
     when {
+        display.icon != null -> {
+            val spec = display.icon
+            if (ContextIcons.isFile(spec)) {
+                val bmp by produceState<ImageBitmap?>(null, spec) {
+                    value = withContext(Dispatchers.IO) {
+                        ContextIcons.bitmapFor(context, spec)?.asImageBitmap()
+                    }
+                }
+                val icon = bmp
+                if (icon != null) {
+                    Image(
+                        bitmap = icon,
+                        contentDescription = display.label,
+                        modifier = Modifier.size(30.dp).clip(CircleShape)
+                    )
+                } else {
+                    ArcSlotFallbackLabel(display.label)
+                }
+            } else {
+                Text(spec, style = MaterialTheme.typography.titleLarge)
+            }
+        }
         binding?.actionType == KeyActionType.LAUNCH && pkg != null && cls != null -> {
             val bmp by produceState<ImageBitmap?>(null, pkg, cls) {
                 value = withContext(Dispatchers.IO) {
@@ -204,28 +244,6 @@ private fun ArcSlotIcon(display: ArcSlotDisplay) {
                 )
             } else {
                 ArcSlotFallbackLabel(display.label)
-            }
-        }
-        binding?.actionType == KeyActionType.CONTEXT && display.contextIcon != null -> {
-            val contextIcon = display.contextIcon
-            if (ContextIcons.isFile(contextIcon)) {
-                val bmp by produceState<ImageBitmap?>(null, contextIcon) {
-                    value = withContext(Dispatchers.IO) {
-                        ContextIcons.bitmapFor(context, contextIcon)?.asImageBitmap()
-                    }
-                }
-                val icon = bmp
-                if (icon != null) {
-                    Image(
-                        bitmap = icon,
-                        contentDescription = display.label,
-                        modifier = Modifier.size(30.dp).clip(CircleShape)
-                    )
-                } else {
-                    ArcSlotFallbackLabel(display.label)
-                }
-            } else {
-                Text(contextIcon, style = MaterialTheme.typography.titleLarge)
             }
         }
         binding != null -> {

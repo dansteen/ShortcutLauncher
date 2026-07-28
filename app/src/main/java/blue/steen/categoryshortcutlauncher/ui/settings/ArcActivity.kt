@@ -77,7 +77,7 @@ import blue.steen.categoryshortcutlauncher.keys.ContextLabel
 import blue.steen.categoryshortcutlauncher.keys.GestureThumbnail
 import blue.steen.categoryshortcutlauncher.keys.KeyContextEntity
 import blue.steen.categoryshortcutlauncher.keys.KeyShortcutRepository
-import blue.steen.categoryshortcutlauncher.keys.SLOT_ARROWS
+import blue.steen.categoryshortcutlauncher.keys.arcSlotText
 import blue.steen.categoryshortcutlauncher.ui.SettingsTheme
 import kotlinx.coroutines.launch
 
@@ -344,7 +344,7 @@ class ArcActivity : ComponentActivity() {
                             binding?.label ?: childName ?: ""
                         },
                         binding = binding,
-                        contextIcon = binding?.targetContextId?.let { id ->
+                        icon = binding?.icon ?: binding?.targetContextId?.let { id ->
                             contexts.firstOrNull { it.id == id }?.icon
                         },
                         childArcName = childName
@@ -484,7 +484,7 @@ class ArcActivity : ComponentActivity() {
 
         AlertDialog(
             onDismissRequest = onDone,
-            title = { Text("$arcName ${SLOT_ARROWS[slot]}") },
+            title = { Text(arcSlotText(arcName, slot)) },
             text = {
                 Column(modifier = Modifier.width(420.dp)) {
                     Text("Sub-arc", style = MaterialTheme.typography.titleSmall)
@@ -613,7 +613,8 @@ class ArcActivity : ComponentActivity() {
                                                 Spacer(modifier = Modifier.width(8.dp))
                                             }
                                             Column(modifier = Modifier.weight(1f)) {
-                                                Text(
+                                                ContextLabel(
+                                                    b.icon,
                                                     b.label,
                                                     style = MaterialTheme.typography.bodyLarge
                                                 )

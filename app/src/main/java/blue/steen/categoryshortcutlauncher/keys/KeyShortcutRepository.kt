@@ -135,23 +135,28 @@ class KeyShortcutRepository private constructor(context: Context) {
     /**
      * One arc slot resolved against its shortcut, ready for the overlay and
      * editors: [label] already falls back from the override to the
-     * shortcut's label to the sub-arc's name.
+     * shortcut's label to the sub-arc's name, and [icon] from the
+     * shortcut's own icon to its target context's icon (emoji or
+     * "file:<name>", see [ContextIcons]).
      */
     data class ArcSlotView(
         val id: Long,
         val arcId: Long,
         val slot: Int,
         val label: String,
+        val icon: String?,
         val binding: KeyBindingEntity?,
         val childArcId: Long?
     )
 
     val arcSlots: Flow<Map<Long, List<ArcSlotView>>> =
         combine(
-            dao.observeArcItems(), dao.observeBindings(), dao.observeArcs()
-        ) { items, bindings, arcs ->
+            dao.observeArcItems(), dao.observeBindings(), dao.observeArcs(),
+            dao.observeContexts()
+        ) { items, bindings, arcs, contexts ->
             val bindingsById = bindings.associateBy { it.id }
             val arcNames = arcs.associate { it.id to it.name }
+            val contextIcons = contexts.associate { it.id to it.icon }
             items.map { item ->
                 val binding = item.bindingId?.let { bindingsById[it] }
                 ArcSlotView(
@@ -161,6 +166,9 @@ class KeyShortcutRepository private constructor(context: Context) {
                     label = item.label.ifBlank {
                         binding?.label ?: item.childArcId?.let { arcNames[it] } ?: ""
                     },
+                    icon = binding?.icon
+                        ?: binding?.takeIf { it.actionType == KeyActionType.CONTEXT }
+                            ?.targetContextId?.let { contextIcons[it] },
                     binding = binding,
                     childArcId = item.childArcId
                 )
@@ -308,9 +316,17 @@ class KeyShortcutRepository private constructor(context: Context) {
         if (_activeContextId.value == id) activateContext(null)
     }
 
-    suspend fun addBinding(binding: KeyBindingEntity): Long = dao.insertBinding(binding)
+    suspend fun addBinding(binding: KeyBindingEntity): Long {
+        // A replaced custom image icon loses its backing file.
+        if (binding.id != 0L) {
+            val old = dao.getBindingIcon(binding.id)
+            if (old != binding.icon) ContextIcons.delete(appContext, old)
+        }
+        return dao.insertBinding(binding)
+    }
 
     suspend fun deleteBinding(id: Long) {
+        ContextIcons.delete(appContext, dao.getBindingIcon(id))
         dao.deleteLeafItemsForBinding(id)
         dao.detachBindingFromContainers(id)
         dao.deleteBinding(id)

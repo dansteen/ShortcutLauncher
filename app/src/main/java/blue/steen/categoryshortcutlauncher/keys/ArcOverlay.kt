@@ -27,9 +27,13 @@ import kotlinx.coroutines.withContext
  * paths are memorizable; opening from the left edge mirrors the slots
  * left-right. Two modes:
  *
- *  - Drag (edge strip): the strip owns the pointer stream; moving past a
- *    container item's commit radius fires its action (no lift) and recenters
- *    on its child arc; lifting on a leaf fires it.
+ *  - Drag (edge strip): the strip owns the pointer stream. Selection only
+ *    changes while the finger is inside the ring (between the dead zone and
+ *    the pills' outer edge); passing through a pill to the outside freezes
+ *    the selection until the finger comes back inside, so a flick-through
+ *    keeps its target. Passing outward through a container pill fires its
+ *    shortcut (no lift) and recenters on its child arc; lifting on a leaf
+ *    fires it.
  *  - Tap (SHOW_ARC action): the overlay is touchable; tapping items walks
  *    or fires, tapping elsewhere dismisses.
  */
@@ -46,9 +50,14 @@ class ArcOverlayController(
     private val density = context.resources.displayMetrics.density
 
     private val deadZonePx = 40 * density
-    private val commitRadiusPx = 118 * density
-    private val menuRadiusPx = 112 * density
+    private val menuRadiusPx = 150 * density
     private val pillRadiusPx = 38 * density
+
+    /**
+     * Outer edge of the ring: selection updates only inside it, and passing
+     * beyond it through a container pill commits into the child arc.
+     */
+    private val outerRadiusPx = menuRadiusPx + pillRadiusPx
 
     private var view: ArcView? = null
     private var tapMode = false
@@ -77,9 +86,14 @@ class ArcOverlayController(
         if (dist < deadZonePx) {
             highlighted = null
         } else {
-            val item = itemAt(dx, dy)
-            highlighted = item
-            if (item != null && item.childArcId != null && dist >= commitRadiusPx &&
+            // Selection tracks the finger only inside the ring; beyond the
+            // pills' outer edge it stays frozen so flicking through an item
+            // keeps it selected no matter where the finger ends up.
+            if (dist <= outerRadiusPx) {
+                highlighted = itemAt(dx, dy)
+            }
+            val item = highlighted
+            if (item != null && item.childArcId != null && dist >= outerRadiusPx &&
                 !itemsByArc[item.childArcId].isNullOrEmpty()
             ) {
                 // Trigger-through: container shortcuts fire without a lift.
@@ -191,32 +205,57 @@ class ArcOverlayController(
             textSize = 11 * density
             textAlign = Paint.Align.CENTER
         }
+        private val emojiPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = 24 * density
+            textAlign = Paint.Align.CENTER
+        }
         private val centerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = 0x906750A4.toInt()
         }
-        private val icons = HashMap<Long, Bitmap?>()
+        private val icons = HashMap<Long, Bitmap>()
+        private val emojiIcons = HashMap<Long, String>()
         private val point = PointF()
         private val iconRect = RectF()
 
+        /**
+         * Resolves each slot's visual: the shortcut's own icon (emoji drawn
+         * as text, "file:" images as bitmaps — the arcSlots flow already
+         * folded the context icon in for context switches), else the real
+         * app icon for launches, else the label text alone.
+         */
         fun prefetchIcons() {
-            val all = itemsByArc.values.flatten().mapNotNull { item ->
-                item.binding?.takeIf { it.actionType == KeyActionType.LAUNCH }
-                    ?.let { item.id to it }
-            }
+            val slots = itemsByArc.values.flatten()
             scope.launch(Dispatchers.IO) {
+                val bitmaps = HashMap<Long, Bitmap>()
+                val emojis = HashMap<Long, String>()
                 val inventory = LauncherRepository.get(context).inventory
-                val loaded = all.mapNotNull { (itemId, binding) ->
-                    val pkg = binding.targetPackage ?: return@mapNotNull null
-                    val cls = binding.targetClass ?: return@mapNotNull null
-                    val bitmap = try {
-                        inventory.appIcon(pkg, cls)?.asAndroidBitmap()
-                    } catch (e: Exception) {
-                        null
+                for (slot in slots) {
+                    val spec = slot.icon
+                    if (spec != null) {
+                        if (ContextIcons.isFile(spec)) {
+                            ContextIcons.bitmapFor(context, spec)
+                                ?.let { bitmaps[slot.id] = it }
+                        } else {
+                            emojis[slot.id] = spec
+                        }
+                        continue
                     }
-                    itemId to bitmap
+                    val binding = slot.binding ?: continue
+                    if (binding.actionType != KeyActionType.LAUNCH) continue
+                    val pkg = binding.targetPackage ?: continue
+                    val cls = binding.targetClass ?: continue
+                    try {
+                        inventory.appIcon(pkg, cls)?.asAndroidBitmap()
+                            ?.let { bitmaps[slot.id] = it }
+                    } catch (e: Exception) {
+                        // Missing app: the pill falls back to its label.
+                    }
                 }
                 withContext(Dispatchers.Main) {
-                    loaded.forEach { (id, bitmap) -> icons[id] = bitmap }
+                    icons.clear()
+                    icons.putAll(bitmaps)
+                    emojiIcons.clear()
+                    emojiIcons.putAll(emojis)
                     invalidate()
                 }
             }
@@ -238,19 +277,28 @@ class ArcOverlayController(
                     canvas.drawCircle(point.x, point.y, pillRadiusPx - 4 * density, ringPaint)
                 }
                 val icon = icons[item.id]
-                if (icon != null) {
-                    val iconHalf = 15 * density
-                    iconRect.set(
-                        point.x - iconHalf, point.y - iconHalf - 6 * density,
-                        point.x + iconHalf, point.y + iconHalf - 6 * density
-                    )
-                    canvas.drawBitmap(icon, null, iconRect, null)
-                    canvas.drawText(
-                        ellipsize(item.label), point.x,
-                        point.y + pillRadiusPx - 10 * density, textPaint
-                    )
-                } else {
-                    canvas.drawText(
+                val emoji = emojiIcons[item.id]
+                when {
+                    icon != null -> {
+                        val iconHalf = 15 * density
+                        iconRect.set(
+                            point.x - iconHalf, point.y - iconHalf - 6 * density,
+                            point.x + iconHalf, point.y + iconHalf - 6 * density
+                        )
+                        canvas.drawBitmap(icon, null, iconRect, null)
+                        canvas.drawText(
+                            ellipsize(item.label), point.x,
+                            point.y + pillRadiusPx - 10 * density, textPaint
+                        )
+                    }
+                    emoji != null -> {
+                        canvas.drawText(emoji, point.x, point.y + 2 * density, emojiPaint)
+                        canvas.drawText(
+                            ellipsize(item.label), point.x,
+                            point.y + pillRadiusPx - 10 * density, textPaint
+                        )
+                    }
+                    else -> canvas.drawText(
                         ellipsize(item.label), point.x,
                         point.y + 4 * density, textPaint
                     )
