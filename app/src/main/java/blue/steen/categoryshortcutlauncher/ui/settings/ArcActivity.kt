@@ -253,6 +253,17 @@ class ArcActivity : ComponentActivity() {
                         valueRange = 100f..260f
                     )
                 }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "Start distance — ${config.startDistanceDp} dp",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Slider(
+                        value = config.startDistanceDp.toFloat(),
+                        onValueChange = { update(config.copy(startDistanceDp = it.toInt())) },
+                        valueRange = 0f..240f
+                    )
+                }
             }
 
             HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))

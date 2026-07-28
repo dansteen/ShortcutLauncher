@@ -58,6 +58,9 @@ class ArcOverlayController(
     /** Arc size (center-to-pill-center), from the Launch arcs settings. */
     var menuRadiusDp: Int = 150
 
+    /** How far in from the screen edge the arc's center starts. */
+    var startDistanceDp: Int = 0
+
     /**
      * Boundary of the ring: the pill centers. Selection updates only inside
      * it, and crossing it outward through a container pill commits into the
@@ -79,7 +82,10 @@ class ArcOverlayController(
         tapMode = false
         mirrored = mirroredEdge
         currentArcId = rootArcId
-        center.set(x, y)
+        // The center sits a configurable distance in from the edge the
+        // finger started on (left edge = mirrored).
+        val inset = startDistanceDp * density
+        center.set(if (mirroredEdge) x + inset else x - inset, y)
         highlighted = null
         show(touchable = false)
     }

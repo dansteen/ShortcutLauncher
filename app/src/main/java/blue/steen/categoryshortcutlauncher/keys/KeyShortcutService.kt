@@ -432,6 +432,7 @@ class KeyShortcutService : AccessibilityService() {
      */
     private fun applyArcArea(config: KeyShortcutRepository.ArcAreaConfig) {
         arcController?.menuRadiusDp = config.radiusDp
+        arcController?.startDistanceDp = config.startDistanceDp
         val windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         arcStrips.forEach { runCatching { windowManager.removeView(it) } }
         arcStrips.clear()
