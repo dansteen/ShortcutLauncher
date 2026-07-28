@@ -123,14 +123,16 @@ class ArcActivity : ComponentActivity() {
         val items by repo.observeArcItems().collectAsState(emptyList())
         val bindings by repo.observeBindings().collectAsState(emptyList())
         val contexts by repo.observeContexts().collectAsState(emptyList())
-        var config by remember { mutableStateOf(repo.arcArea.value) }
+        // Straight off the repo flow: the service also writes this config
+        // (saving a long-press-dragged icon position), so a local snapshot
+        // would clobber its updates on the next slider move.
+        val config by repo.arcArea.collectAsState()
         var newArcDialog by remember { mutableStateOf(false) }
         var openArcId by remember { mutableStateOf<Long?>(null) }
         var editSlot by remember { mutableStateOf<Int?>(null) }
         var renaming by remember { mutableStateOf(false) }
 
         fun update(new: KeyShortcutRepository.ArcAreaConfig) {
-            config = new
             repo.setArcArea(new)
         }
 
@@ -263,13 +265,27 @@ class ArcActivity : ComponentActivity() {
                             onCheckedChange = { update(config.copy(floatingIcon = it)) }
                         )
                     }
+                    if (config.floatingIcon) {
+                        SliderGrid(
+                            specs = listOf(
+                                SliderSpec(
+                                    "Icon opacity — ${config.floatAlphaPercent}%",
+                                    config.floatAlphaPercent.toFloat(), 10f..100f
+                                ) { update(config.copy(floatAlphaPercent = it.toInt())) },
+                                SliderSpec(
+                                    "Icon size — ${config.floatSizeDp} dp",
+                                    config.floatSizeDp.toFloat(), 36f..96f
+                                ) { update(config.copy(floatSizeDp = it.toInt())) }
+                            )
+                        )
+                    }
 
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
                     ) {
-                        Text("Vibrate on selection", modifier = Modifier.weight(1f))
+                        Text("Vibrate on hover", modifier = Modifier.weight(1f))
                         Switch(
                             checked = config.vibrate,
                             onCheckedChange = { update(config.copy(vibrate = it)) }
@@ -347,9 +363,7 @@ class ArcActivity : ComponentActivity() {
                                 // First arc becomes what the edge handles open,
                                 // so a new arc is never dead on arrival.
                                 if (repo.arcArea.value.rootArcId == null) {
-                                    val updated = repo.arcArea.value.copy(rootArcId = id)
-                                    repo.setArcArea(updated)
-                                    config = updated
+                                    repo.setArcArea(repo.arcArea.value.copy(rootArcId = id))
                                 }
                             }
                         }

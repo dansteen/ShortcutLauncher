@@ -18,6 +18,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Process
+import android.util.Log
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
@@ -44,6 +45,8 @@ import kotlinx.coroutines.launch
  * key events system-wide (the launcher does not need to be frontmost).
  * Matched combos run their bound action; everything else passes through.
  */
+private const val TAG = "KeyShortcutService"
+
 class KeyShortcutService : AccessibilityService() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -398,6 +401,7 @@ class KeyShortcutService : AccessibilityService() {
         try {
             windowManager.addView(strip, params)
         } catch (e: Exception) {
+            Log.w(TAG, "gesture strip addView failed", e)
             return
         }
         // Keep the system's own edge-back gesture out of the strip.
@@ -476,13 +480,19 @@ class KeyShortcutService : AccessibilityService() {
         rootArcId: Long
     ) {
         val density = resources.displayMetrics.density
-        val size = (52 * density).toInt()
-        val icon = View(this).apply {
+        val size = (config.floatSizeDp * density).toInt()
+        arcController?.floatIconRadiusPx = size / 2f
+        val icon = ImageView(this).apply {
+            setImageResource(com.agnostic.apollo.taskerlaunchershortcut.R.mipmap.ic_launcher)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            val pad = (4 * density).toInt()
+            setPadding(pad, pad, pad, pad)
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 setColor(0x606750A4)
                 setStroke((2 * density).toInt(), 0xC06750A4.toInt())
             }
+            alpha = config.floatAlphaPercent.coerceIn(5, 100) / 100f
         }
         val metrics = resources.displayMetrics
         val params = WindowManager.LayoutParams(
@@ -570,6 +580,7 @@ class KeyShortcutService : AccessibilityService() {
         try {
             windowManager.addView(icon, params)
         } catch (e: Exception) {
+            Log.w(TAG, "float icon addView failed", e)
             return
         }
         arcFloatIcon = icon
@@ -643,6 +654,7 @@ class KeyShortcutService : AccessibilityService() {
         try {
             windowManager.addView(strip, params)
         } catch (e: Exception) {
+            Log.w(TAG, "arc strip addView failed", e)
             return
         }
         strip.post {

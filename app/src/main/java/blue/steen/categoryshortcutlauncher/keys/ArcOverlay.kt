@@ -30,15 +30,19 @@ import kotlinx.coroutines.withContext
  * paths are memorizable; opening from the left edge mirrors the slots
  * left-right. Two modes:
  *
- *  - Drag (edge strip or floating icon): the source view owns the pointer
- *    stream. Selection only changes while the finger is inside the ring
- *    (between the dead zone and the pills' inner edge); entering a pill
- *    freezes the selection until the finger comes back inside, so a
- *    flick-through keeps its target. Entering a container pill fires its
- *    shortcut (no lift) and recenters on its child arc, which zooms out
- *    from that point — graphics only, so a finger faster than the
- *    animation still selects against the final geometry. Lifting on a leaf
- *    fires it.
+ *  - Edge drag: the strip owns the pointer stream. Selection only changes
+ *    while the finger is inside the ring (between the dead zone and the
+ *    pills' inner edge); entering a pill freezes the selection until the
+ *    finger comes back inside, so a flick-through keeps its target.
+ *    Entering a container pill fires its shortcut (no lift) and recenters
+ *    on its child arc, which zooms out from that point — graphics only, so
+ *    a finger faster than the animation still selects against the final
+ *    geometry. Lifting on a leaf fires it.
+ *  - Float drag: the icon's own circle replaces both the dead zone and the
+ *    commit boundary. Outside it the hover tracks the finger's direction
+ *    continuously (no freeze), and crossing outward over a container
+ *    activates it right at the rim; leaves fire on lift. The arc mirrors
+ *    when the icon sits on the left half of the screen.
  *  - Tap (SHOW_ARC action): the overlay is touchable; tapping items walks
  *    or fires, tapping elsewhere dismisses.
  */
@@ -53,15 +57,27 @@ class ArcOverlayController(
     /** Arc entities by id — each arc carries its own size and start distance. */
     var arcsById: Map<Long, ArcEntity> = emptyMap()
 
-    /** Short haptic tick whenever the highlighted pill changes. */
+    /** Short haptic tick whenever the hovered pill changes. */
     var vibrateOnSelection: Boolean = true
+
+    /** Radius of the floating icon; the commit boundary in float mode. */
+    var floatIconRadiusPx: Float = 0f
 
     private val windowManager =
         context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val vibrator =
         context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
     private val tickEffect: VibrationEffect =
-        VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK)
+        // Predefined TICK is crispest, but support is per-device; fall back
+        // to a plain short buzz so the option never silently does nothing.
+        if (android.os.Build.VERSION.SDK_INT >= 30 &&
+            vibrator?.areAllEffectsSupported(VibrationEffect.EFFECT_TICK) ==
+            Vibrator.VIBRATION_EFFECT_SUPPORT_YES
+        ) {
+            VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK)
+        } else {
+            VibrationEffect.createOneShot(15, 120)
+        }
 
     // Read live, not cached: a fold/unfold or display switch changes the
     // density under a long-lived service.
@@ -83,6 +99,8 @@ class ArcOverlayController(
 
     private var view: ArcView? = null
     private var tapMode = false
+    private var floatMode = false
+    private var insideStart = true
     private var mirrored = false
     private var center = PointF()
     private var currentArcId = 0L
@@ -93,6 +111,7 @@ class ArcOverlayController(
     fun beginDrag(x: Float, y: Float, rootArcId: Long, mirroredEdge: Boolean) {
         if (itemsByArc[rootArcId].isNullOrEmpty()) return
         tapMode = false
+        floatMode = false
         mirrored = mirroredEdge
         currentArcId = rootArcId
         // The center sits the arc's configured distance in from the edge
@@ -103,11 +122,17 @@ class ArcOverlayController(
         show(touchable = false)
     }
 
-    /** Opens the arc centered on the floating icon (never mirrored). */
+    /**
+     * Opens the arc centered on the floating icon. Which way it faces
+     * follows the icon's screen half: on the right half the pills open
+     * westward as configured, on the left half they mirror eastward.
+     */
     fun beginFloatDrag(cx: Float, cy: Float, rootArcId: Long) {
         if (itemsByArc[rootArcId].isNullOrEmpty()) return
         tapMode = false
-        mirrored = false
+        floatMode = true
+        insideStart = true
+        mirrored = cx < context.resources.displayMetrics.widthPixels / 2f
         currentArcId = rootArcId
         center.set(cx, cy)
         highlighted = null
@@ -119,12 +144,38 @@ class ArcOverlayController(
         val dx = x - center.x
         val dy = y - center.y
         val dist = hypot(dx, dy)
-        if (dist < deadZonePx) {
+        if (floatMode) {
+            // Float mode: the icon's own circle is the whole geometry. The
+            // hover tracks the finger's direction everywhere outside it,
+            // and crossing outward over a container activates it right at
+            // the icon's rim — not out at the destination pill.
+            if (dist < floatIconRadiusPx) {
+                insideStart = true
+                highlighted = null
+            } else {
+                val was = highlighted?.id
+                highlighted = itemAt(dx, dy)
+                val now = highlighted
+                if (vibrateOnSelection && now != null && now.id != was) tick()
+                val crossing = insideStart
+                insideStart = false
+                if (crossing && now != null && now.childArcId != null &&
+                    !itemsByArc[now.childArcId].isNullOrEmpty()
+                ) {
+                    now.binding?.let(fireBinding)
+                    currentArcId = now.childArcId
+                    center.set(x, y)
+                    highlighted = null
+                    insideStart = true
+                    v.startZoom()
+                }
+            }
+        } else if (dist < deadZonePx) {
             highlighted = null
         } else {
-            // Selection tracks the finger only inside the ring; once the
-            // finger enters a pill it stays frozen so flicking through an
-            // item keeps it selected no matter where the finger ends up.
+            // Edge mode: selection tracks the finger only inside the ring;
+            // once the finger enters a pill it stays frozen so flicking
+            // through an item keeps it selected wherever the finger ends up.
             if (dist <= boundaryPx) {
                 val was = highlighted?.id
                 highlighted = itemAt(dx, dy)

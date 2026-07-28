@@ -219,7 +219,10 @@ class KeyShortcutRepository private constructor(context: Context) {
         val floatingIcon: Boolean,
         /** Floating icon position, as percentages of the screen. */
         val floatXPercent: Int,
-        val floatYPercent: Int
+        val floatYPercent: Int,
+        /** Floating icon opacity (percent) and diameter (dp). */
+        val floatAlphaPercent: Int,
+        val floatSizeDp: Int
     )
 
     private val _arcArea = MutableStateFlow(loadArcArea())
@@ -235,7 +238,9 @@ class KeyShortcutRepository private constructor(context: Context) {
         vibrate = prefs.getBoolean(PREF_ARC_VIBRATE, true),
         floatingIcon = prefs.getBoolean(PREF_ARC_FLOAT, false),
         floatXPercent = prefs.getInt(PREF_ARC_FLOAT_X, 85),
-        floatYPercent = prefs.getInt(PREF_ARC_FLOAT_Y, 75)
+        floatYPercent = prefs.getInt(PREF_ARC_FLOAT_Y, 75),
+        floatAlphaPercent = prefs.getInt(PREF_ARC_FLOAT_ALPHA, 50),
+        floatSizeDp = prefs.getInt(PREF_ARC_FLOAT_SIZE, 52)
     )
 
     fun setArcArea(config: ArcAreaConfig) {
@@ -250,6 +255,8 @@ class KeyShortcutRepository private constructor(context: Context) {
             .putBoolean(PREF_ARC_FLOAT, config.floatingIcon)
             .putInt(PREF_ARC_FLOAT_X, config.floatXPercent)
             .putInt(PREF_ARC_FLOAT_Y, config.floatYPercent)
+            .putInt(PREF_ARC_FLOAT_ALPHA, config.floatAlphaPercent)
+            .putInt(PREF_ARC_FLOAT_SIZE, config.floatSizeDp)
             .apply()
         _arcArea.value = config
     }
@@ -395,6 +402,8 @@ class KeyShortcutRepository private constructor(context: Context) {
         private const val PREF_ARC_FLOAT = "arc_float_icon"
         private const val PREF_ARC_FLOAT_X = "arc_float_x"
         private const val PREF_ARC_FLOAT_Y = "arc_float_y"
+        private const val PREF_ARC_FLOAT_ALPHA = "arc_float_alpha"
+        private const val PREF_ARC_FLOAT_SIZE = "arc_float_size"
 
         const val META_MASK = KeyEvent.META_CTRL_ON or KeyEvent.META_ALT_ON or
             KeyEvent.META_SHIFT_ON or KeyEvent.META_META_ON
