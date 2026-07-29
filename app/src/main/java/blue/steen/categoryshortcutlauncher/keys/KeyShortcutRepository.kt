@@ -215,8 +215,12 @@ class KeyShortcutRepository private constructor(context: Context) {
         val rootArcId: Long?,
         /** Short haptic tick whenever the highlighted pill changes. */
         val vibrate: Boolean,
+        /** Remove the edge strips while a physical keyboard is connected. */
+        val edgesHideWithKeyboard: Boolean,
         /** A draggable-from floating button as an alternative to the edges. */
         val floatingIcon: Boolean,
+        /** Remove the floating icon while a physical keyboard is connected. */
+        val floatHideWithKeyboard: Boolean,
         /** Floating icon position, as percentages of the screen. */
         val floatXPercent: Int,
         val floatYPercent: Int,
@@ -236,7 +240,9 @@ class KeyShortcutRepository private constructor(context: Context) {
         thicknessDp = prefs.getInt(PREF_ARC_THICKNESS, 10),
         rootArcId = prefs.getLong(PREF_ARC_ROOT, -1L).takeIf { it >= 0 },
         vibrate = prefs.getBoolean(PREF_ARC_VIBRATE, true),
+        edgesHideWithKeyboard = prefs.getBoolean(PREF_ARC_EDGES_HIDE_KB, false),
         floatingIcon = prefs.getBoolean(PREF_ARC_FLOAT, false),
+        floatHideWithKeyboard = prefs.getBoolean(PREF_ARC_FLOAT_HIDE_KB, false),
         floatXPercent = prefs.getInt(PREF_ARC_FLOAT_X, 85),
         floatYPercent = prefs.getInt(PREF_ARC_FLOAT_Y, 75),
         floatAlphaPercent = prefs.getInt(PREF_ARC_FLOAT_ALPHA, 50),
@@ -252,7 +258,9 @@ class KeyShortcutRepository private constructor(context: Context) {
             .putInt(PREF_ARC_THICKNESS, config.thicknessDp)
             .putLong(PREF_ARC_ROOT, config.rootArcId ?: -1L)
             .putBoolean(PREF_ARC_VIBRATE, config.vibrate)
+            .putBoolean(PREF_ARC_EDGES_HIDE_KB, config.edgesHideWithKeyboard)
             .putBoolean(PREF_ARC_FLOAT, config.floatingIcon)
+            .putBoolean(PREF_ARC_FLOAT_HIDE_KB, config.floatHideWithKeyboard)
             .putInt(PREF_ARC_FLOAT_X, config.floatXPercent)
             .putInt(PREF_ARC_FLOAT_Y, config.floatYPercent)
             .putInt(PREF_ARC_FLOAT_ALPHA, config.floatAlphaPercent)
@@ -309,7 +317,9 @@ class KeyShortcutRepository private constructor(context: Context) {
         val lengthDp: Int,
         val thicknessDp: Int,
         /** Also match the horizontal mirror of each glyph (left-hand friendly). */
-        val matchMirrored: Boolean
+        val matchMirrored: Boolean,
+        /** Remove the handles while a physical keyboard is connected. */
+        val hideWithKeyboard: Boolean
     )
 
     private val _gestureArea = MutableStateFlow(loadGestureArea())
@@ -321,7 +331,8 @@ class KeyShortcutRepository private constructor(context: Context) {
         positionPercent = prefs.getInt(PREF_GESTURE_POSITION, 50),
         lengthDp = prefs.getInt(PREF_GESTURE_LENGTH, 140),
         thicknessDp = prefs.getInt(PREF_GESTURE_THICKNESS, 10),
-        matchMirrored = prefs.getBoolean(PREF_GESTURE_MIRRORED, true)
+        matchMirrored = prefs.getBoolean(PREF_GESTURE_MIRRORED, true),
+        hideWithKeyboard = prefs.getBoolean(PREF_GESTURE_HIDE_KB, false)
     )
 
     fun setGestureArea(config: GestureAreaConfig) {
@@ -332,9 +343,32 @@ class KeyShortcutRepository private constructor(context: Context) {
             .putInt(PREF_GESTURE_LENGTH, config.lengthDp)
             .putInt(PREF_GESTURE_THICKNESS, config.thicknessDp)
             .putBoolean(PREF_GESTURE_MIRRORED, config.matchMirrored)
+            .putBoolean(PREF_GESTURE_HIDE_KB, config.hideWithKeyboard)
             .apply()
         _gestureArea.value = config
     }
+
+    // --------------------------------------------------------- no-op keyboard
+
+    /**
+     * Auto-switch to the no-op IME while a physical keyboard is connected
+     * (and back afterwards). Needs WRITE_SECURE_SETTINGS, granted via adb.
+     */
+    private val _noopImeAutoSwitch =
+        MutableStateFlow(prefs.getBoolean(PREF_NOOP_IME_AUTO, false))
+    val noopImeAutoSwitch: StateFlow<Boolean> = _noopImeAutoSwitch
+
+    fun setNoopImeAutoSwitch(enabled: Boolean) {
+        prefs.edit().putBoolean(PREF_NOOP_IME_AUTO, enabled).apply()
+        _noopImeAutoSwitch.value = enabled
+    }
+
+    /** The IME that was default before we took over, to restore on unplug. */
+    fun savePreviousIme(id: String?) {
+        prefs.edit().putString(PREF_NOOP_IME_PREVIOUS, id).apply()
+    }
+
+    fun previousIme(): String? = prefs.getString(PREF_NOOP_IME_PREVIOUS, null)
 
     fun activateContext(contextId: Long?) {
         _activeContextId.value = contextId
@@ -404,6 +438,11 @@ class KeyShortcutRepository private constructor(context: Context) {
         private const val PREF_ARC_FLOAT_Y = "arc_float_y"
         private const val PREF_ARC_FLOAT_ALPHA = "arc_float_alpha"
         private const val PREF_ARC_FLOAT_SIZE = "arc_float_size"
+        private const val PREF_ARC_EDGES_HIDE_KB = "arc_edges_hide_hw_kb"
+        private const val PREF_ARC_FLOAT_HIDE_KB = "arc_float_hide_hw_kb"
+        private const val PREF_GESTURE_HIDE_KB = "gesture_hide_hw_kb"
+        private const val PREF_NOOP_IME_AUTO = "noop_ime_auto_switch"
+        private const val PREF_NOOP_IME_PREVIOUS = "noop_ime_previous"
 
         const val META_MASK = KeyEvent.META_CTRL_ON or KeyEvent.META_ALT_ON or
             KeyEvent.META_SHIFT_ON or KeyEvent.META_META_ON

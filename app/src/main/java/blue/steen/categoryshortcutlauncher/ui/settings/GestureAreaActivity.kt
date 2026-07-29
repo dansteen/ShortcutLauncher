@@ -152,6 +152,21 @@ class GestureAreaActivity : ComponentActivity() {
                 )
             }
 
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
+            ) {
+                Text(
+                    "Hide while a physical keyboard is connected",
+                    modifier = Modifier.weight(1f)
+                )
+                Switch(
+                    checked = config.hideWithKeyboard,
+                    onCheckedChange = { update(config.copy(hideWithKeyboard = it)) }
+                )
+            }
+
             SliderGrid(
                 specs = listOf(
                     SliderSpec(

@@ -3,9 +3,15 @@ package blue.steen.categoryshortcutlauncher.keys
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.annotation.SuppressLint
+import android.app.KeyguardManager
+import android.content.BroadcastReceiver
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.hardware.input.InputManager
 import android.content.pm.LauncherApps
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -18,8 +24,10 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Process
+import android.provider.Settings
 import android.util.Log
 import android.view.Gravity
+import android.view.InputDevice
 import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -63,6 +71,22 @@ class KeyShortcutService : AccessibilityService() {
     private var arcController: ArcOverlayController? = null
     private var lastGestureArea: KeyShortcutRepository.GestureAreaConfig? = null
     private var lastArcArea: KeyShortcutRepository.ArcAreaConfig? = null
+    private var keyboardPresent = false
+
+    private val inputManager by lazy { getSystemService(INPUT_SERVICE) as InputManager }
+    private val keyguardManager by lazy { getSystemService(KEYGUARD_SERVICE) as KeyguardManager }
+
+    private val inputDeviceListener = object : InputManager.InputDeviceListener {
+        override fun onInputDeviceAdded(deviceId: Int) = refreshKeyboardPresence()
+        override fun onInputDeviceRemoved(deviceId: Int) = refreshKeyboardPresence()
+        override fun onInputDeviceChanged(deviceId: Int) = refreshKeyboardPresence()
+    }
+
+    /** Lock/unlock transitions, to keep the floating icon off the keyguard. */
+    private val lockStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) =
+            updateFloatIconVisibility()
+    }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -98,8 +122,87 @@ class KeyShortcutService : AccessibilityService() {
         scope.launch {
             repo.observeArcs().collect { controller.arcsById = it.associateBy { a -> a.id } }
         }
+        keyboardPresent = physicalKeyboardPresent()
+        inputManager.registerInputDeviceListener(inputDeviceListener, null)
+        registerReceiver(
+            lockStateReceiver,
+            IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_USER_PRESENT)
+            }
+        )
         scope.launch {
             repo.arcArea.collect { applyArcArea(it) }
+        }
+        scope.launch {
+            repo.noopImeAutoSwitch.collect { applyImeAutoSwitch() }
+        }
+    }
+
+    // ---------------------------------------------------- physical keyboard
+
+    private fun physicalKeyboardPresent(): Boolean =
+        InputDevice.getDeviceIds().any { id ->
+            val device = InputDevice.getDevice(id)
+            device != null && !device.isVirtual &&
+                device.keyboardType == InputDevice.KEYBOARD_TYPE_ALPHABETIC &&
+                device.sources and InputDevice.SOURCE_KEYBOARD == InputDevice.SOURCE_KEYBOARD
+        }
+
+    private fun refreshKeyboardPresence() {
+        val now = physicalKeyboardPresent()
+        if (now == keyboardPresent) return
+        keyboardPresent = now
+        // Zones with "hide with keyboard" set come and go with the keyboard.
+        lastGestureArea?.let { applyGestureArea(it) }
+        lastArcArea?.let { applyArcArea(it) }
+        applyImeAutoSwitch()
+    }
+
+    /**
+     * With the option on (and WRITE_SECURE_SETTINGS granted once via adb),
+     * a physical keyboard makes the no-op IME the default so no soft
+     * keyboard bar appears; disconnecting restores whatever was default
+     * before. Without the permission this quietly does nothing.
+     */
+    private fun applyImeAutoSwitch() {
+        if (checkSelfPermission(android.Manifest.permission.WRITE_SECURE_SETTINGS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        val repo = KeyShortcutRepository.get(this)
+        val ourId = ComponentName(this, NoOpKeyboardService::class.java).flattenToShortString()
+        try {
+            val current = Settings.Secure.getString(
+                contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD
+            )
+            val wantOurs = repo.noopImeAutoSwitch.value && keyboardPresent
+            if (wantOurs && current != ourId) {
+                repo.savePreviousIme(current)
+                // The IME must be in the enabled list before it can be default.
+                val enabledKey = "enabled_input_methods"
+                val enabled = Settings.Secure.getString(contentResolver, enabledKey) ?: ""
+                val already = enabled.split(':').any { it.substringBefore(';') == ourId }
+                if (!already) {
+                    Settings.Secure.putString(
+                        contentResolver, enabledKey,
+                        if (enabled.isBlank()) ourId else "$enabled:$ourId"
+                    )
+                }
+                Settings.Secure.putString(
+                    contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD, ourId
+                )
+            } else if (!wantOurs && current == ourId) {
+                repo.previousIme()?.takeIf { it != ourId }?.let { previous ->
+                    Settings.Secure.putString(
+                        contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD, previous
+                    )
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "IME auto-switch failed", e)
         }
     }
 
@@ -342,6 +445,7 @@ class KeyShortcutService : AccessibilityService() {
         val windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         gestureStrips.forEach { runCatching { windowManager.removeView(it) } }
         gestureStrips.clear()
+        if (config.hideWithKeyboard && keyboardPresent) return
         if (config.rightEdge) addGestureStrip(windowManager, config, leftSide = false)
         if (config.leftEdge) addGestureStrip(windowManager, config, leftSide = true)
     }
@@ -455,15 +559,24 @@ class KeyShortcutService : AccessibilityService() {
         arcFloatIcon?.let { runCatching { windowManager.removeView(it) } }
         arcFloatIcon = null
         val rootArcId = config.rootArcId ?: return
-        if (config.rightEdge) {
+        val hideEdges = config.edgesHideWithKeyboard && keyboardPresent
+        val hideFloat = config.floatHideWithKeyboard && keyboardPresent
+        if (config.rightEdge && !hideEdges) {
             addArcStrip(windowManager, config, rootArcId, leftSide = false)
         }
-        if (config.leftEdge) {
+        if (config.leftEdge && !hideEdges) {
             addArcStrip(windowManager, config, rootArcId, leftSide = true)
         }
-        if (config.floatingIcon) {
+        if (config.floatingIcon && !hideFloat) {
             addArcFloatIcon(windowManager, config, rootArcId)
         }
+    }
+
+    /** The floating icon has no business being visible on the keyguard. */
+    private fun updateFloatIconVisibility() {
+        val locked = keyguardManager.isKeyguardLocked
+        Log.d(TAG, "float icon visibility: locked=$locked icon=${arcFloatIcon != null}")
+        arcFloatIcon?.visibility = if (locked) View.GONE else View.VISIBLE
     }
 
     /**
@@ -584,6 +697,7 @@ class KeyShortcutService : AccessibilityService() {
             return
         }
         arcFloatIcon = icon
+        updateFloatIconVisibility()
     }
 
     /**
@@ -797,6 +911,8 @@ class KeyShortcutService : AccessibilityService() {
     override fun onInterrupt() = Unit
 
     override fun onDestroy() {
+        runCatching { inputManager.unregisterInputDeviceListener(inputDeviceListener) }
+        runCatching { unregisterReceiver(lockStateReceiver) }
         val windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         flashView?.let { runCatching { windowManager.removeView(it) } }
         flashView = null

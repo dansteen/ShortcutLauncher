@@ -229,6 +229,22 @@ class ArcActivity : ComponentActivity() {
                             onCheckedChange = { update(config.copy(leftEdge = it)) }
                         )
                     }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            "Hide edges while a physical keyboard is connected",
+                            modifier = Modifier.weight(1f)
+                        )
+                        Switch(
+                            checked = config.edgesHideWithKeyboard,
+                            onCheckedChange = {
+                                update(config.copy(edgesHideWithKeyboard = it))
+                            }
+                        )
+                    }
                     SliderGrid(
                         specs = listOf(
                             SliderSpec(
@@ -269,6 +285,22 @@ class ArcActivity : ComponentActivity() {
                         )
                     }
                     if (config.floatingIcon) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                "Hide icon while a physical keyboard is connected",
+                                modifier = Modifier.weight(1f)
+                            )
+                            Switch(
+                                checked = config.floatHideWithKeyboard,
+                                onCheckedChange = {
+                                    update(config.copy(floatHideWithKeyboard = it))
+                                }
+                            )
+                        }
                         SliderGrid(
                             specs = listOf(
                                 SliderSpec(
