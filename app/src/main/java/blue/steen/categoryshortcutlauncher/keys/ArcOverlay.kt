@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.PointF
 import android.graphics.Rect
@@ -327,10 +328,24 @@ class ArcOverlayController(
         private val centerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = 0x906750A4.toInt()
         }
+        private val sectorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0x306750A4
+        }
+        private val sectorHighlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0x686750A4
+        }
+        private val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 1.5f * density
+            color = 0x906750A4.toInt()
+        }
         private val icons = HashMap<Long, Bitmap>()
         private val emojiIcons = HashMap<Long, String>()
         private val point = PointF()
         private val iconRect = RectF()
+        private val sectorPath = Path()
+        private val sectorOuter = RectF()
+        private val sectorInner = RectF()
 
         /**
          * Entering a child arc zooms its graphics out from the new center.
@@ -402,6 +417,7 @@ class ArcOverlayController(
                 canvas.scale(scale, scale, center.x, center.y)
             }
             canvas.drawCircle(center.x, center.y, 7 * density, centerPaint)
+            drawActivationSectors(canvas)
             for (item in items()) {
                 if (item.slot !in 0..7) continue
                 pillCenter(item, point)
@@ -446,6 +462,53 @@ class ArcOverlayController(
             if (zooming) {
                 canvas.restore()
                 postInvalidateOnAnimation()
+            }
+        }
+
+        /**
+         * The activation area, made visible: each occupied direction gets
+         * a tinted 45° wedge from just outside the center (dead zone, or
+         * the icon rim in float mode) out to the pills' inner edge — where
+         * selection freezes and containers commit — with divider lines
+         * between neighboring wedges. The hovered wedge tints stronger.
+         */
+        private fun drawActivationSectors(canvas: Canvas) {
+            val innerR = if (floatMode) floatRimPx else deadZonePx
+            val outerR = boundaryPx
+            if (outerR <= innerR) return
+            sectorOuter.set(
+                center.x - outerR, center.y - outerR,
+                center.x + outerR, center.y + outerR
+            )
+            sectorInner.set(
+                center.x - innerR, center.y - innerR,
+                center.x + innerR, center.y + innerR
+            )
+            val edges = HashSet<Int>()
+            for (item in items()) {
+                if (item.slot !in 0..7) continue
+                val slot = displaySlot(item)
+                val startAngle = slot * 45f - 112.5f
+                sectorPath.reset()
+                sectorPath.arcTo(sectorOuter, startAngle, 45f)
+                sectorPath.arcTo(sectorInner, startAngle + 45f, -45f)
+                sectorPath.close()
+                canvas.drawPath(
+                    sectorPath,
+                    if (highlighted?.id == item.id) sectorHighlightPaint else sectorPaint
+                )
+                edges.add(slot * 45 - 113)
+                edges.add(slot * 45 - 68)
+            }
+            for (edge in edges) {
+                val radians = Math.toRadians(edge + 0.5)
+                val cos = Math.cos(radians).toFloat()
+                val sin = Math.sin(radians).toFloat()
+                canvas.drawLine(
+                    center.x + innerR * cos, center.y + innerR * sin,
+                    center.x + outerR * cos, center.y + outerR * sin,
+                    dividerPaint
+                )
             }
         }
 
