@@ -417,7 +417,7 @@ class ArcActivity : ComponentActivity() {
                 slotViews[openArc.id].orEmpty().associate { view ->
                     view.slot to ArcSlotDisplay(
                         label = view.label,
-                        bindings = view.bindings,
+                        actions = view.actions,
                         icon = view.icon
                     )
                 }
@@ -467,9 +467,6 @@ class ArcActivity : ComponentActivity() {
                     arcName = openArc.name,
                     slot = slot,
                     existing = items.firstOrNull { it.arcId == openArc.id && it.slot == slot },
-                    existingBindingIds = slotViews[openArc.id].orEmpty()
-                        .firstOrNull { it.slot == slot }?.bindings?.map { it.id }
-                        ?: emptyList(),
                     onDone = { editSlot = null }
                 )
             }
@@ -505,9 +502,9 @@ class ArcActivity : ComponentActivity() {
     }
 
     /**
-     * Configures one slot: which shortcuts it runs — tapped in the order
-     * they should fire; a "show launch arc" shortcut makes the slot open
-     * another arc — plus an optional label override.
+     * Configures one slot: which shortcut it runs (a shortcut with a
+     * "show launch arc" action makes the slot open another arc), plus an
+     * optional label override.
      */
     @OptIn(ExperimentalFoundationApi::class)
     @Composable
@@ -517,7 +514,6 @@ class ArcActivity : ComponentActivity() {
         arcName: String,
         slot: Int,
         existing: ArcItemEntity?,
-        existingBindingIds: List<Long>,
         onDone: () -> Unit
     ) {
         val bindings by repo.observeBindings().collectAsState(emptyList())
@@ -525,24 +521,24 @@ class ArcActivity : ComponentActivity() {
         val gestures by repo.observeGestures().collectAsState(emptyList())
         val gestureStrokes = remember(gestures) { gestures.associate { it.id to it.stroke } }
 
-        var selectedIds by remember { mutableStateOf(existingBindingIds) }
+        var bindingId by remember { mutableStateOf(existing?.bindingId) }
         var label by remember { mutableStateOf(existing?.label ?: "") }
         var query by remember { mutableStateOf("") }
         val searchFocus = remember { FocusRequester() }
 
-        val selected = bindings.firstOrNull { it.id == selectedIds.firstOrNull() }
+        val selected = bindings.firstOrNull { it.id == bindingId }
         // Shortcuts grouped under their context (Global first) as collapsible
         // sections in one list; searching expands everything that matches.
         var expandedGroups by remember { mutableStateOf<Set<Long?>>(emptySet()) }
         var expansionSeeded by remember { mutableStateOf(false) }
         LaunchedEffect(bindings) {
-            // Once shortcuts load, start with the current picks' groups open.
+            // Once shortcuts load, start with the current pick's group open.
             if (!expansionSeeded && bindings.isNotEmpty()) {
                 expansionSeeded = true
-                val groups = existingBindingIds.mapNotNull { id ->
-                    bindings.firstOrNull { it.id == id }?.contextId
+                existing?.bindingId?.let { id ->
+                    bindings.firstOrNull { it.id == id }
+                        ?.let { expandedGroups = setOf(it.contextId) }
                 }
-                if (groups.isNotEmpty()) expandedGroups = groups.toSet()
             }
         }
         val grouped = remember(bindings, contexts, query) {
@@ -556,10 +552,11 @@ class ArcActivity : ComponentActivity() {
         }
         val searching = query.isNotBlank()
         val effectiveLabel = label.ifBlank { selected?.label ?: "" }
-        val canSave = selectedIds.isNotEmpty()
+        val canSave = bindingId != null
 
-        fun save() {
-            val chosen = selectedIds
+        // Picking a shortcut is the common case: persist and close in one
+        // tap. Save stays for label-only edits.
+        fun saveWith(chosenBindingId: Long?) {
             val override = label.trim()
             lifecycleScope.launch {
                 repo.putArcItem(
@@ -567,9 +564,9 @@ class ArcActivity : ComponentActivity() {
                         id = existing?.id ?: 0,
                         arcId = arcId,
                         slot = slot,
+                        bindingId = chosenBindingId,
                         label = override
-                    ),
-                    chosen
+                    )
                 )
             }
             onDone()
@@ -595,18 +592,12 @@ class ArcActivity : ComponentActivity() {
 
                     HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Shortcuts", style = MaterialTheme.typography.titleSmall)
+                        Text("Shortcut", style = MaterialTheme.typography.titleSmall)
                         Spacer(modifier = Modifier.weight(1f))
-                        if (selectedIds.isNotEmpty()) {
-                            TextButton(onClick = { selectedIds = emptyList() }) { Text("Clear") }
+                        if (bindingId != null) {
+                            TextButton(onClick = { bindingId = null }) { Text("Clear") }
                         }
                     }
-                    Text(
-                        "Tap the shortcuts this direction should run, in " +
-                            "firing order — the numbers show the sequence.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.outline
-                    )
                     if (bindings.isEmpty()) {
                         Text(
                             "No shortcuts yet — create them under Settings → " +
@@ -686,22 +677,16 @@ class ArcActivity : ComponentActivity() {
                                 }
                                 if (isExpanded) {
                                     items(group, key = { it.id }) { b ->
-                                        val order = selectedIds.indexOf(b.id)
+                                        val isSelected = b.id == bindingId
                                         Row(
                                             verticalAlignment = Alignment.CenterVertically,
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                // Tapping appends to (or leaves)
-                                                // the firing order.
-                                                .clickable {
-                                                    selectedIds = if (order >= 0) {
-                                                        selectedIds - b.id
-                                                    } else {
-                                                        selectedIds + b.id
-                                                    }
-                                                }
+                                                // One tap picks the shortcut,
+                                                // saves the slot, and closes.
+                                                .clickable { saveWith(b.id) }
                                                 .background(
-                                                    if (order >= 0) {
+                                                    if (isSelected) {
                                                         MaterialTheme.colorScheme.primaryContainer
                                                     } else {
                                                         Color.Transparent
@@ -734,23 +719,6 @@ class ArcActivity : ComponentActivity() {
                                                     )
                                                 }
                                             }
-                                            if (order >= 0) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(24.dp)
-                                                        .background(
-                                                            MaterialTheme.colorScheme.primary,
-                                                            CircleShape
-                                                        ),
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    Text(
-                                                        "${order + 1}",
-                                                        style = MaterialTheme.typography.labelMedium,
-                                                        color = MaterialTheme.colorScheme.onPrimary
-                                                    )
-                                                }
-                                            }
                                         }
                                         HorizontalDivider(
                                             color = MaterialTheme.colorScheme.surfaceVariant
@@ -775,7 +743,7 @@ class ArcActivity : ComponentActivity() {
                     }
                     TextButton(
                         enabled = canSave,
-                        onClick = { save() }
+                        onClick = { saveWith(bindingId) }
                     ) { Text("Save") }
                 }
             },

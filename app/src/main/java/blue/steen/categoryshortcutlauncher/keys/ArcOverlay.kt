@@ -199,8 +199,7 @@ class ArcOverlayController(
     fun endDrag(fire: Boolean) {
         val item = highlighted
         hide()
-        // A slot fires all its shortcuts, in their configured order.
-        if (fire) item?.bindings?.forEach(fireBinding)
+        if (fire) item?.binding?.let(fireBinding)
     }
 
     /**
@@ -364,10 +363,10 @@ class ArcOverlayController(
                         }
                         continue
                     }
-                    val binding = slot.bindings.firstOrNull() ?: continue
-                    if (binding.actionType != KeyActionType.LAUNCH) continue
-                    val pkg = binding.targetPackage ?: continue
-                    val cls = binding.targetClass ?: continue
+                    val action = slot.actions.firstOrNull() ?: continue
+                    if (action.actionType != KeyActionType.LAUNCH) continue
+                    val pkg = action.targetPackage ?: continue
+                    val cls = action.targetClass ?: continue
                     try {
                         inventory.appIcon(pkg, cls)?.asAndroidBitmap()
                             ?.let { bitmaps[slot.id] = it }
@@ -411,7 +410,7 @@ class ArcOverlayController(
                 canvas.drawCircle(point.x, point.y, pillRadiusPx, pillStrokePaint)
                 // Arc-opening shortcuts get a second ring: "there's more
                 // behind this".
-                if (item.bindings.any { it.actionType == KeyActionType.SHOW_ARC }) {
+                if (item.actions.any { it.actionType == KeyActionType.SHOW_ARC }) {
                     canvas.drawCircle(point.x, point.y, pillRadiusPx - 4 * density, ringPaint)
                 }
                 val icon = icons[item.id]
@@ -509,11 +508,10 @@ class ArcOverlayController(
                 pillCenter(item, point)
                 hypot(x - point.x, y - point.y) <= pillRadiusPx * 1.2f
             }
-            // Tapping an item fires its shortcuts in order (a show-arc
-            // shortcut then opens its arc right here); tapping anywhere
-            // else dismisses.
+            // Tapping an item fires it (a show-arc action then opens its
+            // arc right here); tapping anywhere else dismisses.
             hide()
-            tapped?.bindings?.forEach(fireBinding)
+            tapped?.binding?.let(fireBinding)
             return true
         }
     }

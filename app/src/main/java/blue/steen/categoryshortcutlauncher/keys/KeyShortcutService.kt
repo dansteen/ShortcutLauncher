@@ -58,6 +58,7 @@ class KeyShortcutService : AccessibilityService() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var bindings: Map<Pair<Int, Int>, KeyBindingEntity> = emptyMap()
+    private var actionsByBinding: Map<Long, List<BindingActionEntity>> = emptyMap()
     private var gestureShortcuts: List<Pair<KeyBindingEntity, String>> = emptyList()
     private var matchMirrored: Boolean = true
     private var contextsById: Map<Long, KeyContextEntity> = emptyMap()
@@ -95,6 +96,9 @@ class KeyShortcutService : AccessibilityService() {
         val repo = KeyShortcutRepository.get(this)
         scope.launch {
             repo.effectiveBindings.collect { bindings = it }
+        }
+        scope.launch {
+            repo.bindingActions.collect { actionsByBinding = it }
         }
         scope.launch {
             repo.observeContexts().collect { list ->
@@ -197,24 +201,29 @@ class KeyShortcutService : AccessibilityService() {
         return true
     }
 
+    /** Runs every action of the shortcut, in their configured order. */
     private fun runAction(binding: KeyBindingEntity, origin: PointF? = null) {
-        when (binding.actionType) {
-            KeyActionType.LAUNCH -> launchApp(binding)
+        actionsByBinding[binding.id].orEmpty().forEach { executeAction(it, origin) }
+    }
+
+    private fun executeAction(action: BindingActionEntity, origin: PointF? = null) {
+        when (action.actionType) {
+            KeyActionType.LAUNCH -> launchApp(action)
             KeyActionType.CONSOLE -> tryStart(
                 Intent(this, blue.steen.categoryshortcutlauncher.console.ConsoleActivity::class.java)
             )
             KeyActionType.SHOW_ARC -> {
-                val arcId = binding.argument?.toLongOrNull()
+                val arcId = action.argument?.toLongOrNull()
                 if (arcId != null) showArcSticky(arcId, origin)
             }
             KeyActionType.CONTEXT -> {
-                KeyShortcutRepository.get(this).activateContext(binding.targetContextId)
-                val context = binding.targetContextId?.let { contextsById[it] }
+                KeyShortcutRepository.get(this).activateContext(action.targetContextId)
+                val context = action.targetContextId?.let { contextsById[it] }
                 flashContext(context?.icon, context?.name ?: "none")
             }
             KeyActionType.APP_SHORTCUT -> {
-                val argument = binding.argument ?: return
-                val pkg = binding.targetPackage
+                val argument = action.argument ?: return
+                val pkg = action.targetPackage
                 if (pkg != null) {
                     // Deep shortcut reference.
                     try {
@@ -240,7 +249,7 @@ class KeyShortcutService : AccessibilityService() {
                 }
             }
             KeyActionType.TASKER -> {
-                val task = binding.argument ?: return
+                val task = action.argument ?: return
                 // Tasker's external-access API; "Allow External Access" must be
                 // enabled in Tasker preferences.
                 sendBroadcast(
@@ -249,7 +258,7 @@ class KeyShortcutService : AccessibilityService() {
                 )
             }
             KeyActionType.OPEN_URL -> {
-                val raw = binding.argument ?: return
+                val raw = action.argument ?: return
                 val url = if (raw.contains("://")) raw else "https://$raw"
                 try {
                     startActivity(
@@ -345,16 +354,16 @@ class KeyShortcutService : AccessibilityService() {
         }
     }
 
-    private fun launchApp(binding: KeyBindingEntity) {
-        val pkg = binding.targetPackage ?: return
-        val cls = binding.targetClass ?: return
+    private fun launchApp(action: BindingActionEntity) {
+        val pkg = action.targetPackage ?: return
+        val cls = action.targetClass ?: return
         try {
             val launcherApps = getSystemService(LAUNCHER_APPS_SERVICE) as LauncherApps
             launcherApps.startMainActivity(
                 ComponentName(pkg, cls), Process.myUserHandle(), null, null
             )
         } catch (e: Exception) {
-            toast("Failed to launch ${binding.label}: ${e.message}")
+            toast("Failed to launch ${action.label}: ${e.message}")
         }
     }
 

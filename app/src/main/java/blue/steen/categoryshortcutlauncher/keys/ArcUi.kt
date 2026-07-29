@@ -70,13 +70,13 @@ fun arcSlotText(prefix: String, slot: Int): AnnotatedString = buildAnnotatedStri
 /**
  * What one slot shows in the compass picker. The cell renders an icon:
  * [icon] (the shortcut's own emoji/image, or its target context's) wins,
- * else [binding] resolves one (app icon for launches, the catalog glyph
- * otherwise); [label] is the fallback when no icon applies (and the
- * content description).
+ * else the first of [actions] resolves one (app icon for launches, the
+ * catalog glyph otherwise); [label] is the fallback when no icon applies
+ * (and the content description).
  */
 data class ArcSlotDisplay(
     val label: String,
-    val bindings: List<KeyBindingEntity> = emptyList(),
+    val actions: List<BindingActionEntity> = emptyList(),
     val icon: String? = null
 )
 
@@ -205,7 +205,7 @@ private fun ArcSlotCell(
             .background(Color(0xF7FFFFFF), CircleShape)
             .border(1.dp, Color(0x33000000), CircleShape)
     ) {
-        if (display.bindings.any { it.actionType == KeyActionType.SHOW_ARC }) {
+        if (display.actions.any { it.actionType == KeyActionType.SHOW_ARC }) {
             // Arc-opening shortcuts get a second ring: "there's more
             // behind this".
             Box(
@@ -245,10 +245,10 @@ private fun ArcSlotIcon(
     iconSize: Dp = 30.dp,
     labelFallback: Boolean = true
 ) {
-    val binding = display.bindings.firstOrNull()
+    val first = display.actions.firstOrNull()
     val context = LocalContext.current
-    val pkg = binding?.targetPackage
-    val cls = binding?.targetClass
+    val pkg = first?.targetPackage
+    val cls = first?.targetClass
     when {
         display.icon != null -> {
             val spec = display.icon
@@ -272,7 +272,7 @@ private fun ArcSlotIcon(
                 Text(spec, style = MaterialTheme.typography.titleLarge)
             }
         }
-        binding?.actionType == KeyActionType.LAUNCH && pkg != null && cls != null -> {
+        first?.actionType == KeyActionType.LAUNCH && pkg != null && cls != null -> {
             val bmp by produceState<ImageBitmap?>(null, pkg, cls) {
                 value = withContext(Dispatchers.IO) {
                     try {
@@ -293,8 +293,8 @@ private fun ArcSlotIcon(
                 ArcSlotFallbackLabel(display.label)
             }
         }
-        binding != null -> {
-            val vector = ActionCatalog.defFor(binding.actionType)?.icon
+        first != null -> {
+            val vector = ActionCatalog.defFor(first.actionType)?.icon
             if (vector != null) {
                 Icon(
                     vector,

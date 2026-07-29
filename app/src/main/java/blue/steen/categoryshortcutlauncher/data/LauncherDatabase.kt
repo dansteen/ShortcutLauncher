@@ -7,8 +7,8 @@ import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import blue.steen.categoryshortcutlauncher.keys.ArcEntity
-import blue.steen.categoryshortcutlauncher.keys.ArcItemBindingEntity
 import blue.steen.categoryshortcutlauncher.keys.ArcItemEntity
+import blue.steen.categoryshortcutlauncher.keys.BindingActionEntity
 import blue.steen.categoryshortcutlauncher.keys.GestureEntity
 import blue.steen.categoryshortcutlauncher.keys.KeyBindingEntity
 import blue.steen.categoryshortcutlauncher.keys.KeyContextEntity
@@ -17,10 +17,10 @@ import blue.steen.categoryshortcutlauncher.keys.KeyDao
 @Database(
     entities = [
         RegionEntity::class, ItemEntity::class, KeyContextEntity::class,
-        KeyBindingEntity::class, GestureEntity::class,
-        ArcEntity::class, ArcItemEntity::class, ArcItemBindingEntity::class
+        KeyBindingEntity::class, BindingActionEntity::class, GestureEntity::class,
+        ArcEntity::class, ArcItemEntity::class
     ],
-    version = 14,
+    version = 15,
     exportSchema = false
 )
 abstract class LauncherDatabase : RoomDatabase() {
@@ -326,6 +326,136 @@ abstract class LauncherDatabase : RoomDatabase() {
             }
         }
 
+        // Multi-action shortcuts: the action moves off key_bindings into the
+        // ordered binding_actions table, and arc slots go back to holding a
+        // single shortcut. A slot that held several shortcuts becomes one
+        // merged shortcut carrying all their actions in order.
+        private val MIGRATION_14_15 = object : Migration(14, 15) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE `binding_actions` " +
+                        "(`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`bindingId` INTEGER NOT NULL, `position` INTEGER NOT NULL, " +
+                        "`actionType` TEXT NOT NULL, `targetPackage` TEXT, " +
+                        "`targetClass` TEXT, `targetContextId` INTEGER, " +
+                        "`argument` TEXT, `label` TEXT NOT NULL)"
+                )
+                db.execSQL(
+                    "INSERT INTO binding_actions (bindingId, position, actionType, " +
+                        "targetPackage, targetClass, targetContextId, argument, label) " +
+                        "SELECT id, 0, actionType, targetPackage, targetClass, " +
+                        "targetContextId, argument, label FROM key_bindings"
+                )
+
+                // Arc slots: back to one shortcut per slot. Single-entry
+                // lists collapse to that entry; multi-entry lists become a
+                // fresh merged shortcut with the actions of each, in order.
+                db.execSQL(
+                    "CREATE TABLE `arc_items_new` " +
+                        "(`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`arcId` INTEGER NOT NULL, `slot` INTEGER NOT NULL, " +
+                        "`bindingId` INTEGER, `label` TEXT NOT NULL)"
+                )
+                db.execSQL(
+                    "INSERT INTO arc_items_new (id, arcId, slot, bindingId, label) " +
+                        "SELECT ai.id, ai.arcId, ai.slot, " +
+                        "(SELECT aib.bindingId FROM arc_item_bindings aib " +
+                        " WHERE aib.itemId = ai.id ORDER BY aib.position LIMIT 1), " +
+                        "ai.label FROM arc_items ai"
+                )
+                val multi = db.query(
+                    "SELECT itemId FROM arc_item_bindings " +
+                        "GROUP BY itemId HAVING COUNT(*) > 1"
+                )
+                while (multi.moveToNext()) {
+                    val itemId = multi.getLong(0)
+                    val constituents = mutableListOf<Long>()
+                    val joins = db.query(
+                        "SELECT bindingId FROM arc_item_bindings " +
+                            "WHERE itemId = ? ORDER BY position",
+                        arrayOf<Any>(itemId)
+                    )
+                    while (joins.moveToNext()) constituents.add(joins.getLong(0))
+                    joins.close()
+                    val labels = mutableListOf<String>()
+                    var icon: String? = null
+                    constituents.forEachIndexed { index, bindingId ->
+                        val row = db.query(
+                            "SELECT label, icon FROM key_bindings WHERE id = ?",
+                            arrayOf<Any>(bindingId)
+                        )
+                        if (row.moveToFirst()) {
+                            labels.add(row.getString(0))
+                            if (index == 0 && !row.isNull(1)) icon = row.getString(1)
+                        }
+                        row.close()
+                    }
+                    val insert = db.compileStatement(
+                        "INSERT INTO key_bindings (contextId, keyCode, metaMask, " +
+                            "actionType, targetPackage, targetClass, targetContextId, " +
+                            "label, argument, gestureId, icon) " +
+                            "VALUES (NULL, NULL, NULL, 'MULTI', NULL, NULL, NULL, " +
+                            "?, NULL, NULL, ?)"
+                    )
+                    insert.bindString(1, labels.joinToString(" + "))
+                    val mergedIcon = icon
+                    if (mergedIcon == null) insert.bindNull(2) else insert.bindString(2, mergedIcon)
+                    val mergedId = insert.executeInsert()
+                    var position = 0
+                    constituents.forEach { bindingId ->
+                        val actions = db.query(
+                            "SELECT actionType, targetPackage, targetClass, " +
+                                "targetContextId, argument, label FROM binding_actions " +
+                                "WHERE bindingId = ? ORDER BY position",
+                            arrayOf<Any>(bindingId)
+                        )
+                        while (actions.moveToNext()) {
+                            val copy = db.compileStatement(
+                                "INSERT INTO binding_actions (bindingId, position, " +
+                                    "actionType, targetPackage, targetClass, " +
+                                    "targetContextId, argument, label) " +
+                                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+                            )
+                            copy.bindLong(1, mergedId)
+                            copy.bindLong(2, position.toLong())
+                            copy.bindString(3, actions.getString(0))
+                            if (actions.isNull(1)) copy.bindNull(4) else copy.bindString(4, actions.getString(1))
+                            if (actions.isNull(2)) copy.bindNull(5) else copy.bindString(5, actions.getString(2))
+                            if (actions.isNull(3)) copy.bindNull(6) else copy.bindLong(6, actions.getLong(3))
+                            if (actions.isNull(4)) copy.bindNull(7) else copy.bindString(7, actions.getString(4))
+                            copy.bindString(8, actions.getString(5))
+                            copy.executeInsert()
+                            position++
+                        }
+                        actions.close()
+                    }
+                    db.execSQL(
+                        "UPDATE arc_items_new SET bindingId = $mergedId WHERE id = $itemId"
+                    )
+                }
+                multi.close()
+                db.execSQL("DROP TABLE arc_item_bindings")
+                db.execSQL("DROP TABLE arc_items")
+                db.execSQL("ALTER TABLE arc_items_new RENAME TO arc_items")
+
+                // Finally, key_bindings sheds its action columns.
+                db.execSQL(
+                    "CREATE TABLE `key_bindings_new` " +
+                        "(`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`contextId` INTEGER, `keyCode` INTEGER, `metaMask` INTEGER, " +
+                        "`label` TEXT NOT NULL, `gestureId` INTEGER, `icon` TEXT)"
+                )
+                db.execSQL(
+                    "INSERT INTO key_bindings_new (id, contextId, keyCode, metaMask, " +
+                        "label, gestureId, icon) " +
+                        "SELECT id, contextId, keyCode, metaMask, label, gestureId, icon " +
+                        "FROM key_bindings"
+                )
+                db.execSQL("DROP TABLE key_bindings")
+                db.execSQL("ALTER TABLE key_bindings_new RENAME TO key_bindings")
+            }
+        }
+
         @Volatile
         private var instance: LauncherDatabase? = null
 
@@ -339,7 +469,7 @@ abstract class LauncherDatabase : RoomDatabase() {
                     MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5,
                     MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9,
                     MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13,
-                    MIGRATION_13_14
+                    MIGRATION_13_14, MIGRATION_14_15
                 )
                     .build().also { instance = it }
             }

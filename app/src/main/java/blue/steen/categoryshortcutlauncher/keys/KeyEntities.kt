@@ -63,31 +63,19 @@ data class ArcEntity(
 /**
  * One slot of an arc. [slot] is a compass position (0=N, 1=NE, 2=E, 3=SE,
  * 4=S, 5=SW, 6=W, 7=NW) — chosen by the user, stable forever, mirrored
- * left-right when the arc opens from the opposite edge. The slot runs one
- * or more shortcuts (ordered rows in [ArcItemBindingEntity]); an arc is
- * just another trigger for them, alongside key combos and gestures. A
- * slot that should open another arc simply holds a "show launch arc"
- * shortcut. [label] overrides the pill's label; blank means follow the
- * first shortcut.
+ * left-right when the arc opens from the opposite edge. The slot runs a
+ * shortcut ([bindingId]); an arc is just another trigger for it, alongside
+ * key combos and gestures. A slot that should open another arc simply
+ * holds a shortcut with a "show launch arc" action. [label] overrides the
+ * shortcut's label on the pill; blank means follow the shortcut.
  */
 @Entity(tableName = "arc_items")
 data class ArcItemEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val arcId: Long,
     val slot: Int,
+    val bindingId: Long?,
     val label: String = ""
-)
-
-/**
- * One shortcut of an arc slot. A slot fires all its shortcuts in
- * [position] order.
- */
-@Entity(tableName = "arc_item_bindings")
-data class ArcItemBindingEntity(
-    @PrimaryKey(autoGenerate = true) val id: Long = 0,
-    val itemId: Long,
-    val bindingId: Long,
-    val position: Int
 )
 
 /**
@@ -103,14 +91,12 @@ data class GestureEntity(
 )
 
 /**
- * A global (contextId == null) or per-context shortcut: an action plus at
- * least one trigger — a key combo (keyCode/metaMask) and/or a library
- * gesture ([gestureId]). Parameter use by action type: LAUNCH ->
- * targetPackage/targetClass; CONTEXT -> targetContextId; APP_SHORTCUT ->
- * targetPackage + argument (shortcut id); TASKER -> argument (task name);
- * OPEN_URL -> argument (url); the rest are parameterless. [icon] is an
- * optional emoji or "file:<name>" image (see [ContextIcons]) shown
- * wherever the shortcut appears visually (arc pills, lists).
+ * A global (contextId == null) or per-context shortcut: one or more
+ * actions (ordered rows in [BindingActionEntity]) plus at least one
+ * trigger — a key combo (keyCode/metaMask), a library gesture
+ * ([gestureId]), and/or arc slots. [icon] is an optional emoji or
+ * "file:<name>" image (see [ContextIcons]) shown wherever the shortcut
+ * appears visually (arc pills, lists).
  */
 @Entity(tableName = "key_bindings")
 data class KeyBindingEntity(
@@ -118,14 +104,31 @@ data class KeyBindingEntity(
     val contextId: Long?,
     val keyCode: Int?,
     val metaMask: Int?,
-    val actionType: String,
-    val targetPackage: String?,
-    val targetClass: String?,
-    val targetContextId: Long?,
     val label: String,
-    val argument: String? = null,
     val gestureId: Long? = null,
     val icon: String? = null
+)
+
+/**
+ * One action of a shortcut; a shortcut runs all its actions in [position]
+ * order. Parameter use by [actionType]: LAUNCH -> targetPackage/
+ * targetClass; CONTEXT -> targetContextId; APP_SHORTCUT -> targetPackage
+ * + argument (shortcut id, or a bare intent URI with no package); TASKER
+ * -> argument (task name); OPEN_URL -> argument (url); SHOW_ARC ->
+ * argument (arc id); the rest are parameterless. [label] describes this
+ * action alone (e.g. the app's name) for the editor's action list.
+ */
+@Entity(tableName = "binding_actions")
+data class BindingActionEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val bindingId: Long,
+    val position: Int,
+    val actionType: String,
+    val targetPackage: String? = null,
+    val targetClass: String? = null,
+    val targetContextId: Long? = null,
+    val argument: String? = null,
+    val label: String = ""
 )
 
 @Dao
@@ -149,16 +152,29 @@ interface KeyDao {
     @Query("DELETE FROM key_contexts WHERE id = :id")
     suspend fun deleteContext(id: Long)
 
-    @Query("DELETE FROM key_bindings WHERE contextId = :id OR targetContextId = :id")
-    suspend fun deleteBindingsReferencingContext(id: Long)
+    @Query("DELETE FROM key_bindings WHERE contextId = :id")
+    suspend fun deleteBindingsInContext(id: Long)
 
     /** Moves a deleted context's own bindings to global. */
     @Query("UPDATE key_bindings SET contextId = NULL WHERE contextId = :id")
     suspend fun migrateContextBindingsToGlobal(id: Long)
 
-    /** Removes bindings elsewhere whose action activates the given context. */
-    @Query("DELETE FROM key_bindings WHERE targetContextId = :id")
-    suspend fun deleteBindingsTargetingContext(id: Long)
+    /** Removes actions elsewhere that activate the given context. */
+    @Query("DELETE FROM binding_actions WHERE targetContextId = :id")
+    suspend fun deleteActionsTargetingContext(id: Long)
+
+    /** Actions and arc slots whose shortcut no longer exists. */
+    @Query(
+        "DELETE FROM binding_actions WHERE bindingId NOT IN " +
+            "(SELECT id FROM key_bindings)"
+    )
+    suspend fun deleteOrphanActions()
+
+    @Query(
+        "DELETE FROM arc_items WHERE bindingId IS NOT NULL AND bindingId NOT IN " +
+            "(SELECT id FROM key_bindings)"
+    )
+    suspend fun deleteOrphanArcItems()
 
     /** REPLACE so saving an edited binding (same id) updates it in place. */
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -215,16 +231,25 @@ interface KeyDao {
     @Query("DELETE FROM arc_items WHERE arcId = :arcId")
     suspend fun deleteArcItems(arcId: Long)
 
-    /** Removes shortcuts whose action shows a deleted arc. */
-    @Query("DELETE FROM key_bindings WHERE actionType = 'SHOW_ARC' AND argument = :arcIdText")
-    suspend fun deleteBindingsShowingArc(arcIdText: String)
+    /** Removes actions that show a deleted arc from every shortcut. */
+    @Query("DELETE FROM binding_actions WHERE actionType = 'SHOW_ARC' AND argument = :arcIdText")
+    suspend fun deleteActionsShowingArc(arcIdText: String)
 
-    /** Slot rows holding those doomed SHOW_ARC shortcuts go with them. */
+    /**
+     * Shortcuts left with no actions at all (their only action showed a
+     * deleted arc) go too — their arc slots first, so nothing dangles.
+     */
     @Query(
-        "DELETE FROM arc_item_bindings WHERE bindingId IN " +
-            "(SELECT id FROM key_bindings WHERE actionType = 'SHOW_ARC' AND argument = :arcIdText)"
+        "DELETE FROM arc_items WHERE bindingId IN (SELECT id FROM key_bindings " +
+            "WHERE id NOT IN (SELECT DISTINCT bindingId FROM binding_actions))"
     )
-    suspend fun deleteJoinsForBindingsShowingArc(arcIdText: String)
+    suspend fun deleteItemsForActionlessBindings()
+
+    @Query(
+        "DELETE FROM key_bindings WHERE id NOT IN " +
+            "(SELECT DISTINCT bindingId FROM binding_actions)"
+    )
+    suspend fun deleteActionlessBindings()
 
     /** REPLACE keeps one item per (arc, slot) when re-inserting with the same id. */
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -236,45 +261,23 @@ interface KeyDao {
     @Query("DELETE FROM arc_items WHERE arcId = :arcId AND slot = :slot")
     suspend fun deleteArcItemAt(arcId: Long, slot: Int)
 
-    @Query("SELECT * FROM arc_item_bindings")
-    fun observeArcItemBindings(): Flow<List<ArcItemBindingEntity>>
-
-    @Insert
-    suspend fun insertArcItemBinding(join: ArcItemBindingEntity): Long
-
-    @Query("DELETE FROM arc_item_bindings WHERE itemId = :itemId")
-    suspend fun deleteBindingsForItem(itemId: Long)
-
-    @Query(
-        "DELETE FROM arc_item_bindings WHERE itemId IN " +
-            "(SELECT id FROM arc_items WHERE arcId = :arcId)"
-    )
-    suspend fun deleteJoinsForArc(arcId: Long)
-
-    /** A deleted shortcut leaves every slot list it was part of. */
-    @Query("DELETE FROM arc_item_bindings WHERE bindingId = :bindingId")
-    suspend fun deleteJoinsForBinding(bindingId: Long)
+    /** A deleted shortcut leaves its arcs: its slots disappear with it. */
+    @Query("DELETE FROM arc_items WHERE bindingId = :bindingId")
+    suspend fun deleteItemsForBinding(bindingId: Long)
 
     /** Same, but scoped to one slot (removing a single arc membership). */
     @Query(
-        "DELETE FROM arc_item_bindings WHERE bindingId = :bindingId AND itemId = " +
-            "(SELECT id FROM arc_items WHERE arcId = :arcId AND slot = :slot)"
+        "DELETE FROM arc_items WHERE arcId = :arcId AND slot = :slot " +
+            "AND bindingId = :bindingId"
     )
-    suspend fun deleteJoinForSlot(arcId: Long, slot: Int, bindingId: Long)
+    suspend fun deleteSlotForBinding(arcId: Long, slot: Int, bindingId: Long)
 
-    /** Slots left with no shortcuts at all vanish. */
-    @Query(
-        "DELETE FROM arc_items WHERE id NOT IN " +
-            "(SELECT DISTINCT itemId FROM arc_item_bindings)"
-    )
-    suspend fun deleteEmptyArcItems()
+    @Query("SELECT * FROM binding_actions")
+    fun observeBindingActions(): Flow<List<BindingActionEntity>>
 
-    @Query("SELECT COUNT(*) FROM arc_item_bindings WHERE itemId = :itemId")
-    suspend fun countBindingsForItem(itemId: Long): Int
+    @Insert
+    suspend fun insertBindingAction(action: BindingActionEntity): Long
 
-    @Query(
-        "SELECT COUNT(*) FROM arc_item_bindings " +
-            "WHERE itemId = :itemId AND bindingId = :bindingId"
-    )
-    suspend fun countJoin(itemId: Long, bindingId: Long): Int
+    @Query("DELETE FROM binding_actions WHERE bindingId = :bindingId")
+    suspend fun deleteActionsForBinding(bindingId: Long)
 }

@@ -28,6 +28,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -200,6 +201,7 @@ class KeyboardShortcutsActivity : ComponentActivity() {
         val bindings by repo.observeBindings().collectAsState(emptyList())
         val gestures by repo.observeGestures().collectAsState(emptyList())
         val arcSlotViews by repo.arcSlots.collectAsState(emptyMap())
+        val actionsByBinding by repo.bindingActions.collectAsState(emptyMap())
         val allArcs by repo.observeArcs().collectAsState(emptyList())
         val activeId by repo.activeContextId.collectAsState()
         val enabled = rememberServiceEnabled()
@@ -311,7 +313,7 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                         // The trigger cell mirrors the editor's Triggers
                         // section: key combo, gesture glyph, arc memberships.
                         val inArcs = arcSlotViews.values.flatten()
-                            .filter { view -> view.bindings.any { it.id == binding.id } }
+                            .filter { view -> view.binding?.id == binding.id }
                         Column(modifier = Modifier.weight(0.4f)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 gestureStrokes[binding.gestureId]?.let {
@@ -340,8 +342,7 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                         Row(modifier = Modifier.weight(0.5f)) {
                             ContextLabel(
                                 binding.icon,
-                                (if (binding.actionType == KeyActionType.CONTEXT) "Activate " else "") +
-                                    binding.label,
+                                binding.label,
                                 style = MaterialTheme.typography.bodyMedium.copy(
                                     color = MaterialTheme.colorScheme.outline
                                 )
@@ -404,7 +405,12 @@ class KeyboardShortcutsActivity : ComponentActivity() {
 
         confirmDeleteContext?.let { context ->
             val ownBindings = bindings.count { it.contextId == context.id }
-            val activators = bindings.count { it.targetContextId == context.id }
+            val activators = actionsByBinding.values.count { list ->
+                list.any {
+                    it.actionType == KeyActionType.CONTEXT &&
+                        it.targetContextId == context.id
+                }
+            }
             fun delete(migrate: Boolean) {
                 confirmDeleteContext = null
                 if (selectedContext == context.id) onSelectContext(null)
@@ -484,33 +490,14 @@ class KeyboardShortcutsActivity : ComponentActivity() {
         DisposableEffect(Unit) {
             onDispose { if (!iconCommitted.value) discardTransientIcon(iconSpec) }
         }
-        var actionType by remember { mutableStateOf(existing?.actionType ?: "") }
-        var selectedApp by remember {
-            mutableStateOf(
-                existing?.takeIf { it.actionType == KeyActionType.LAUNCH }?.let {
-                    AppRow(it.label, it.targetPackage ?: "", it.targetClass ?: "")
-                }
-            )
-        }
-        var selectedContextId by remember { mutableStateOf(existing?.targetContextId) }
-        // App shortcut selection: (package, shortcutId, display label)
-        var selectedShortcut by remember {
-            mutableStateOf(
-                existing?.takeIf { it.actionType == KeyActionType.APP_SHORTCUT }?.let {
-                    Triple(it.targetPackage ?: "", it.argument ?: "", it.label)
-                }
-            )
-        }
-        var taskerTask by remember {
-            mutableStateOf(existing?.takeIf { it.actionType == KeyActionType.TASKER }?.argument ?: "")
-        }
-        var urlText by remember {
-            mutableStateOf(existing?.takeIf { it.actionType == KeyActionType.OPEN_URL }?.argument ?: "")
-        }
-        var arcId by remember {
-            mutableStateOf(
-                existing?.takeIf { it.actionType == KeyActionType.SHOW_ARC }?.argument?.toLongOrNull()
-            )
+        // The ordered actions this shortcut runs; catalog taps append. Each
+        // entry is a draft BindingActionEntity (bindingId/position set on
+        // save).
+        var actions by remember { mutableStateOf(listOf<BindingActionEntity>()) }
+        LaunchedEffect(existing?.id) {
+            if (existing != null) {
+                actions = repo.bindingActions.first()[existing.id].orEmpty()
+            }
         }
         val arcs by repo.observeArcs().collectAsState(emptyList())
         val editorArcSlots by repo.arcSlots.collectAsState(emptyMap())
@@ -526,7 +513,7 @@ class KeyboardShortcutsActivity : ComponentActivity() {
         LaunchedEffect(existing?.id) {
             if (existing != null) {
                 val refs = repo.arcSlots.first().values.flatten()
-                    .filter { view -> view.bindings.any { it.id == existing.id } }
+                    .filter { view -> view.binding?.id == existing.id }
                     .map { it.arcId to it.slot }
                 originalArcRefs = refs
                 arcRefs = refs
@@ -564,10 +551,16 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                 }
                 if (pkg != null && shortcutId != null) {
                     val display = listOfNotNull(appLabelOf(pkg), name ?: shortcutId).joinToString(": ")
-                    selectedShortcut = Triple(pkg, shortcutId, display)
-                    actionType = KeyActionType.APP_SHORTCUT
+                    actions = actions + BindingActionEntity(
+                        bindingId = 0,
+                        position = actions.size,
+                        actionType = KeyActionType.APP_SHORTCUT,
+                        targetPackage = pkg,
+                        argument = shortcutId,
+                        label = display
+                    )
                 } else if (intentUri != null) {
-                    // Configurable shortcut: stored as an intent URI (empty
+                    // Configurable shortcut: stored as an intent URI (no
                     // package marks the variant). Resolve the target app label
                     // from the parsed intent when possible.
                     val targetPkg = try {
@@ -578,28 +571,21 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                     }
                     val display = listOfNotNull(appLabelOf(targetPkg), name ?: "Shortcut")
                         .joinToString(": ")
-                    selectedShortcut = Triple("", intentUri, display)
-                    actionType = KeyActionType.APP_SHORTCUT
+                    actions = actions + BindingActionEntity(
+                        bindingId = 0,
+                        position = actions.size,
+                        actionType = KeyActionType.APP_SHORTCUT,
+                        argument = intentUri,
+                        label = display
+                    )
                 }
             }
         }
 
         val apps = rememberInstalledApps()
 
-        fun configuredSubtitle(type: String): String? = when (type) {
-            KeyActionType.LAUNCH -> selectedApp?.label
-            KeyActionType.APP_SHORTCUT -> selectedShortcut?.third
-            KeyActionType.CONTEXT -> contexts.firstOrNull { it.id == selectedContextId }?.name
-            KeyActionType.TASKER -> taskerTask.takeIf { it.isNotBlank() }
-            KeyActionType.OPEN_URL -> urlText.takeIf { it.isNotBlank() }
-            KeyActionType.SHOW_ARC -> arcs.firstOrNull { it.id == arcId }?.name
-            else -> null
-        }
-
         val canSave = (combo != null || gestureId != null || arcRefs.isNotEmpty()) &&
-            actionType.isNotEmpty() &&
-            (ActionCatalog.all.first { it.type == actionType }.needsConfig.not() ||
-                configuredSubtitle(actionType) != null)
+            actions.isNotEmpty()
 
         Column(modifier = Modifier.fillMaxSize().statusBarsPadding().padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -615,13 +601,16 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                     enabled = canSave,
                     onClick = {
                         val key = combo
-                        val app = selectedApp
-                        val shortcut = selectedShortcut
-                        val ctx = selectedContextId
-                        val title = ActionCatalog.all.first { it.type == actionType }.title
+                        val chosenActions = actions
                         val removedArcRefs = originalArcRefs - arcRefs.toSet()
                         val addedArcRefs = arcRefs - originalArcRefs.toSet()
                         iconCommitted.value = true
+                        // The shortcut's label follows its first action, with
+                        // a count when there are more.
+                        val first = chosenActions.first()
+                        val autoLabel = first.label
+                            .ifBlank { ActionCatalog.titleFor(first.actionType) } +
+                            if (chosenActions.size > 1) " +${chosenActions.size - 1}" else ""
                         // Persist on the activity scope: onDone() disposes this
                         // screen, which would cancel a screen-scoped launch
                         // mid-write.
@@ -634,33 +623,9 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                                     metaMask = key?.second,
                                     gestureId = gestureId,
                                     icon = iconSpec,
-                                    actionType = actionType,
-                                    targetPackage = when (actionType) {
-                                        KeyActionType.LAUNCH -> app?.pkg
-                                        KeyActionType.APP_SHORTCUT -> shortcut?.first?.ifEmpty { null }
-                                        else -> null
-                                    },
-                                    targetClass = if (actionType == KeyActionType.LAUNCH) app?.cls else null,
-                                    targetContextId = if (actionType == KeyActionType.CONTEXT) ctx else null,
-                                    argument = when (actionType) {
-                                        KeyActionType.APP_SHORTCUT -> shortcut?.second
-                                        KeyActionType.TASKER -> taskerTask.trim()
-                                        KeyActionType.OPEN_URL -> urlText.trim()
-                                        KeyActionType.SHOW_ARC -> arcId?.toString()
-                                        else -> null
-                                    },
-                                    label = when (actionType) {
-                                        KeyActionType.LAUNCH -> app?.label.orEmpty()
-                                        KeyActionType.CONTEXT ->
-                                            contexts.firstOrNull { it.id == ctx }?.name.orEmpty()
-                                        KeyActionType.APP_SHORTCUT -> shortcut?.third.orEmpty()
-                                        KeyActionType.TASKER -> "Tasker: ${taskerTask.trim()}"
-                                        KeyActionType.OPEN_URL -> urlText.trim()
-                                        KeyActionType.SHOW_ARC ->
-                                            "Arc: ${arcs.firstOrNull { it.id == arcId }?.name.orEmpty()}"
-                                        else -> title
-                                    }
-                                )
+                                    label = autoLabel
+                                ),
+                                chosenActions
                             )
                             val id = existing?.id ?: savedId
                             removedArcRefs.forEach { (arcId, slot) ->
@@ -828,11 +793,70 @@ class KeyboardShortcutsActivity : ComponentActivity() {
 
             HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
 
-            // The action catalog IS the body: sections of icon rows; tapping a
-            // parameterized action opens its config dialog.
+            // What this shortcut runs, in order. Catalog taps below append.
+            Text(
+                "Actions — run in order",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.primary
+            )
+            if (actions.isEmpty()) {
+                Text(
+                    "No actions yet — add them from the catalog below.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.outline,
+                    modifier = Modifier.padding(vertical = 4.dp)
+                )
+            } else {
+                actions.forEachIndexed { index, action ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .background(MaterialTheme.colorScheme.primary, CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                "${index + 1}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                        }
+                        ActionCatalog.defFor(action.actionType)?.icon?.let { vector ->
+                            Icon(
+                                vector,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(start = 10.dp).size(20.dp)
+                            )
+                        }
+                        Text(
+                            action.label.ifBlank {
+                                ActionCatalog.titleFor(action.actionType)
+                            },
+                            style = MaterialTheme.typography.bodyLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f).padding(start = 10.dp)
+                        )
+                        IconButton(onClick = {
+                            actions = actions.filterIndexed { i, _ -> i != index }
+                        }) {
+                            Icon(
+                                Icons.Filled.Close,
+                                contentDescription = "Remove action",
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // The action catalog: tapping a parameterized action opens its
+            // config dialog, everything else appends immediately.
             ActionCatalogList(
-                selectedType = actionType,
-                subtitleFor = { configuredSubtitle(it) },
                 onPick = { def ->
                     when (def.type) {
                         KeyActionType.LAUNCH -> appDialog = true
@@ -846,7 +870,12 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                         KeyActionType.TASKER -> taskerDialog = true
                         KeyActionType.OPEN_URL -> argumentDialogFor = def.type
                         KeyActionType.SHOW_ARC -> arcDialog = true
-                        else -> actionType = def.type
+                        else -> actions = actions + BindingActionEntity(
+                            bindingId = 0,
+                            position = actions.size,
+                            actionType = def.type,
+                            label = def.title
+                        )
                     }
                 },
                 modifier = Modifier.weight(1f)
@@ -913,13 +942,11 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                     editorArcSlots[arcForSlots.id].orEmpty().forEach { view ->
                         map[view.slot] = ArcSlotDisplay(
                             label = view.label,
-                            bindings = view.bindings,
+                            actions = view.actions,
                             icon = view.icon
                         )
                     }
                     arcRefs.filter { it.first == arcForSlots.id }.forEach { (_, s) ->
-                        // Pending membership: shown alongside whatever the
-                        // slot already runs.
                         map[s] = ArcSlotDisplay("This shortcut")
                     }
                     map
@@ -972,8 +999,14 @@ class KeyboardShortcutsActivity : ComponentActivity() {
             AppPickDialog(
                 apps = apps,
                 onPick = { app ->
-                    selectedApp = app
-                    actionType = KeyActionType.LAUNCH
+                    actions = actions + BindingActionEntity(
+                        bindingId = 0,
+                        position = actions.size,
+                        actionType = KeyActionType.LAUNCH,
+                        targetPackage = app.pkg,
+                        targetClass = app.cls,
+                        label = app.label
+                    )
                     appDialog = false
                 },
                 onCancel = { appDialog = false }
@@ -994,8 +1027,13 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clickable {
-                                            selectedContextId = ctx.id
-                                            actionType = KeyActionType.CONTEXT
+                                            actions = actions + BindingActionEntity(
+                                                bindingId = 0,
+                                                position = actions.size,
+                                                actionType = KeyActionType.CONTEXT,
+                                                targetContextId = ctx.id,
+                                                label = ctx.name
+                                            )
                                             contextDialog = false
                                         }
                                         .padding(vertical = 12.dp)
@@ -1033,8 +1071,13 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clickable {
-                                            arcId = a.id
-                                            actionType = KeyActionType.SHOW_ARC
+                                            actions = actions + BindingActionEntity(
+                                                bindingId = 0,
+                                                position = actions.size,
+                                                actionType = KeyActionType.SHOW_ARC,
+                                                argument = a.id.toString(),
+                                                label = "Arc: ${a.name}"
+                                            )
                                             arcDialog = false
                                         }
                                         .padding(vertical = 12.dp)
@@ -1052,10 +1095,15 @@ class KeyboardShortcutsActivity : ComponentActivity() {
 
         if (taskerDialog) {
             TaskerTaskDialog(
-                initial = taskerTask,
+                initial = "",
                 onPick = { task ->
-                    taskerTask = task
-                    actionType = KeyActionType.TASKER
+                    actions = actions + BindingActionEntity(
+                        bindingId = 0,
+                        position = actions.size,
+                        actionType = KeyActionType.TASKER,
+                        argument = task,
+                        label = "Tasker: $task"
+                    )
                     taskerDialog = false
                 },
                 onCancel = { taskerDialog = false }
@@ -1063,7 +1111,7 @@ class KeyboardShortcutsActivity : ComponentActivity() {
         }
 
         argumentDialogFor?.let { _ ->
-            var text by remember { mutableStateOf(urlText) }
+            var text by remember { mutableStateOf("") }
             AlertDialog(
                 onDismissRequest = { argumentDialogFor = null },
                 title = { Text("URL") },
@@ -1079,8 +1127,13 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                     TextButton(
                         enabled = text.isNotBlank(),
                         onClick = {
-                            urlText = text
-                            actionType = KeyActionType.OPEN_URL
+                            actions = actions + BindingActionEntity(
+                                bindingId = 0,
+                                position = actions.size,
+                                actionType = KeyActionType.OPEN_URL,
+                                argument = text.trim(),
+                                label = text.trim()
+                            )
                             argumentDialogFor = null
                         }
                     ) { Text("OK") }

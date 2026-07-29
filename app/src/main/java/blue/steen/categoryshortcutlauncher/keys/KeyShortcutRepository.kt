@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /**
@@ -107,76 +108,56 @@ class KeyShortcutRepository private constructor(context: Context) {
     suspend fun renameArc(id: Long, name: String) = dao.renameArc(id, name)
 
     suspend fun deleteArc(id: Long) {
-        dao.deleteJoinsForArc(id)
         dao.deleteArcItems(id)
-        // Shortcuts whose action shows this arc go too — and their own arc
-        // memberships elsewhere must not dangle. Slots that held other
-        // shortcuts beside a doomed one survive with the rest.
-        dao.deleteJoinsForBindingsShowingArc(id.toString())
-        dao.deleteBindingsShowingArc(id.toString())
-        dao.deleteEmptyArcItems()
+        // Every show-this-arc action goes; shortcuts that only did that go
+        // entirely (with their own arc slots elsewhere), while shortcuts
+        // with other actions besides just lose the arc step.
+        dao.deleteActionsShowingArc(id.toString())
+        dao.deleteItemsForActionlessBindings()
+        dao.deleteActionlessBindings()
         dao.deleteArc(id)
         if (_arcArea.value.rootArcId == id) {
             setArcArea(_arcArea.value.copy(rootArcId = null))
         }
     }
 
-    /**
-     * Replaces a slot with the given ordered shortcuts (one item per
-     * (arc, slot); an empty list clears the slot).
-     */
-    suspend fun putArcItem(item: ArcItemEntity, bindingIds: List<Long>) {
-        dao.getArcItemAt(item.arcId, item.slot)?.let { dao.deleteBindingsForItem(it.id) }
+    suspend fun putArcItem(item: ArcItemEntity) {
+        // One item per (arc, slot): replace whatever was there.
         dao.deleteArcItemAt(item.arcId, item.slot)
-        if (bindingIds.isEmpty()) return
-        val itemId = dao.insertArcItem(item)
-        bindingIds.forEachIndexed { index, bindingId ->
-            dao.insertArcItemBinding(
-                ArcItemBindingEntity(itemId = itemId, bindingId = bindingId, position = index)
-            )
-        }
+        dao.insertArcItem(item)
     }
 
-    suspend fun removeArcItem(arcId: Long, slot: Int) {
-        dao.getArcItemAt(arcId, slot)?.let { dao.deleteBindingsForItem(it.id) }
-        dao.deleteArcItemAt(arcId, slot)
-    }
+    suspend fun removeArcItem(arcId: Long, slot: Int) = dao.deleteArcItemAt(arcId, slot)
 
     /**
-     * Puts a shortcut into an arc slot from the shortcut editor. An
-     * occupied slot keeps what it has — the shortcut is appended to the
-     * end of its firing order.
+     * Puts a shortcut into an arc slot from the shortcut editor. An existing
+     * item at the slot keeps its label override — only the shortcut
+     * reference changes hands.
      */
     suspend fun placeBindingInArc(arcId: Long, slot: Int, bindingId: Long) {
         val existing = dao.getArcItemAt(arcId, slot)
-        if (existing == null) {
-            val itemId = dao.insertArcItem(ArcItemEntity(arcId = arcId, slot = slot))
-            dao.insertArcItemBinding(
-                ArcItemBindingEntity(itemId = itemId, bindingId = bindingId, position = 0)
+        putArcItem(
+            ArcItemEntity(
+                arcId = arcId,
+                slot = slot,
+                bindingId = bindingId,
+                label = existing?.label ?: ""
             )
-        } else if (dao.countJoin(existing.id, bindingId) == 0) {
-            dao.insertArcItemBinding(
-                ArcItemBindingEntity(
-                    itemId = existing.id,
-                    bindingId = bindingId,
-                    position = dao.countBindingsForItem(existing.id)
-                )
-            )
-        }
+        )
     }
 
-    /** Removes one arc membership; a slot left empty vanishes. */
+    /** Removes one arc membership. */
     suspend fun removeBindingFromArcSlot(arcId: Long, slot: Int, bindingId: Long) {
-        dao.deleteJoinForSlot(arcId, slot, bindingId)
-        dao.deleteEmptyArcItems()
+        dao.deleteSlotForBinding(arcId, slot, bindingId)
     }
 
     /**
-     * One arc slot resolved against its shortcuts (in firing order), ready
-     * for the overlay and editors: [label] already falls back from the
-     * override to the first shortcut's label, and [icon] from the first
-     * shortcut's own icon to its target context's icon (emoji or
-     * "file:<name>", see [ContextIcons]).
+     * One arc slot resolved against its shortcut and that shortcut's
+     * actions (in firing order), ready for the overlay and editors:
+     * [label] already falls back from the override to the shortcut's
+     * label, and [icon] from the shortcut's own icon to the icon of the
+     * context its first action activates (emoji or "file:<name>", see
+     * [ContextIcons]).
      */
     data class ArcSlotView(
         val id: Long,
@@ -184,33 +165,42 @@ class KeyShortcutRepository private constructor(context: Context) {
         val slot: Int,
         val label: String,
         val icon: String?,
-        val bindings: List<KeyBindingEntity>
+        val binding: KeyBindingEntity?,
+        val actions: List<BindingActionEntity>
     )
 
     val arcSlots: Flow<Map<Long, List<ArcSlotView>>> =
         combine(
-            dao.observeArcItems(), dao.observeArcItemBindings(),
-            dao.observeBindings(), dao.observeContexts()
-        ) { items, joins, bindings, contexts ->
+            dao.observeArcItems(), dao.observeBindings(),
+            dao.observeBindingActions(), dao.observeContexts()
+        ) { items, bindings, allActions, contexts ->
             val bindingsById = bindings.associateBy { it.id }
-            val joinsByItem = joins.groupBy { it.itemId }
+            val actionsByBinding = allActions.groupBy { it.bindingId }
             val contextIcons = contexts.associate { it.id to it.icon }
             items.map { item ->
-                val slotBindings = joinsByItem[item.id].orEmpty()
+                val binding = item.bindingId?.let { bindingsById[it] }
+                val actions = binding?.let { actionsByBinding[it.id] }.orEmpty()
                     .sortedBy { it.position }
-                    .mapNotNull { bindingsById[it.bindingId] }
-                val primary = slotBindings.firstOrNull()
+                val first = actions.firstOrNull()
                 ArcSlotView(
                     id = item.id,
                     arcId = item.arcId,
                     slot = item.slot,
-                    label = item.label.ifBlank { primary?.label ?: "" },
-                    icon = primary?.icon
-                        ?: primary?.takeIf { it.actionType == KeyActionType.CONTEXT }
+                    label = item.label.ifBlank { binding?.label ?: "" },
+                    icon = binding?.icon
+                        ?: first?.takeIf { it.actionType == KeyActionType.CONTEXT }
                             ?.targetContextId?.let { contextIcons[it] },
-                    bindings = slotBindings
+                    binding = binding,
+                    actions = actions
                 )
             }.groupBy { it.arcId }
+        }
+
+    /** Every shortcut's actions, in firing order. */
+    val bindingActions: Flow<Map<Long, List<BindingActionEntity>>> =
+        dao.observeBindingActions().map { all ->
+            all.groupBy { it.bindingId }
+                .mapValues { (_, actions) -> actions.sortedBy { it.position } }
         }
 
     /** Per-arc geometry: size and (for edge opens) start distance. */
@@ -389,27 +379,42 @@ class KeyShortcutRepository private constructor(context: Context) {
         ContextIcons.delete(appContext, dao.getContextIcon(id))
         if (migrateBindingsToGlobal) {
             dao.migrateContextBindingsToGlobal(id)
-            dao.deleteBindingsTargetingContext(id)
         } else {
-            dao.deleteBindingsReferencingContext(id)
+            dao.deleteBindingsInContext(id)
         }
+        // Activate-this-context actions elsewhere go; shortcuts left with
+        // no actions at all go entirely, and nothing dangles.
+        dao.deleteActionsTargetingContext(id)
+        dao.deleteOrphanActions()
+        dao.deleteOrphanArcItems()
+        dao.deleteItemsForActionlessBindings()
+        dao.deleteActionlessBindings()
         dao.deleteContext(id)
         if (_activeContextId.value == id) activateContext(null)
     }
 
-    suspend fun addBinding(binding: KeyBindingEntity): Long {
+    /** Saves a shortcut with its ordered actions (replacing any previous). */
+    suspend fun addBinding(binding: KeyBindingEntity, actions: List<BindingActionEntity>): Long {
         // A replaced custom image icon loses its backing file.
         if (binding.id != 0L) {
             val old = dao.getBindingIcon(binding.id)
             if (old != binding.icon) ContextIcons.delete(appContext, old)
         }
-        return dao.insertBinding(binding)
+        val id = dao.insertBinding(binding)
+        val bindingId = if (binding.id != 0L) binding.id else id
+        dao.deleteActionsForBinding(bindingId)
+        actions.forEachIndexed { index, action ->
+            dao.insertBindingAction(
+                action.copy(id = 0, bindingId = bindingId, position = index)
+            )
+        }
+        return id
     }
 
     suspend fun deleteBinding(id: Long) {
         ContextIcons.delete(appContext, dao.getBindingIcon(id))
-        dao.deleteJoinsForBinding(id)
-        dao.deleteEmptyArcItems()
+        dao.deleteActionsForBinding(id)
+        dao.deleteItemsForBinding(id)
         dao.deleteBinding(id)
     }
 

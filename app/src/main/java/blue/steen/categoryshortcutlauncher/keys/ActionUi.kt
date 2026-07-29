@@ -199,11 +199,12 @@ fun ActionRow(
     }
 }
 
-/** The whole catalog as a scrolling sectioned list. */
+/**
+ * The whole catalog as a scrolling sectioned list. A palette, not a
+ * selection: tapping a row adds that action to the shortcut being edited.
+ */
 @Composable
 fun ActionCatalogList(
-    selectedType: String?,
-    subtitleFor: (String) -> String?,
     onPick: (ActionDef) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -220,8 +221,8 @@ fun ActionCatalogList(
             items(section.actions, key = { it.type }) { def ->
                 ActionRow(
                     def = def,
-                    selected = selectedType == def.type,
-                    subtitle = subtitleFor(def.type),
+                    selected = false,
+                    subtitle = null,
                     onClick = { onPick(def) }
                 )
             }
