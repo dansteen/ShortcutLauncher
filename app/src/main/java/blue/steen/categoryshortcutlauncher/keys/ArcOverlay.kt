@@ -84,7 +84,7 @@ class ArcOverlayController(
     // density under a long-lived service.
     private val density: Float get() = context.resources.displayMetrics.density
 
-    private val deadZonePx: Float get() = 40 * density
+    private val deadZonePx: Float get() = 22 * density
     private val pillRadiusPx: Float get() = 38 * density
 
     /** Center-to-pill-center distance of the arc currently showing. */
@@ -105,7 +105,7 @@ class ArcOverlayController(
      * activate anything. Crossing it is the activation — undrawn, the
      * pills themselves are the visual.
      */
-    private val floatGapPx: Float get() = 14 * density
+    private val floatGapPx: Float get() = 8 * density
     private val floatRimPx: Float get() = floatIconRadiusPx + floatGapPx
 
     private var view: ArcView? = null
