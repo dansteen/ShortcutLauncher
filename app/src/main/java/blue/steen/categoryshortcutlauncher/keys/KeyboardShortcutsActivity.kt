@@ -199,7 +199,7 @@ class KeyboardShortcutsActivity : ComponentActivity() {
         val contexts by repo.observeContexts().collectAsState(emptyList())
         val bindings by repo.observeBindings().collectAsState(emptyList())
         val gestures by repo.observeGestures().collectAsState(emptyList())
-        val arcItems by repo.observeArcItems().collectAsState(emptyList())
+        val arcSlotViews by repo.arcSlots.collectAsState(emptyMap())
         val allArcs by repo.observeArcs().collectAsState(emptyList())
         val activeId by repo.activeContextId.collectAsState()
         val enabled = rememberServiceEnabled()
@@ -310,7 +310,8 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                     ) {
                         // The trigger cell mirrors the editor's Triggers
                         // section: key combo, gesture glyph, arc memberships.
-                        val inArcs = arcItems.filter { it.bindingId == binding.id }
+                        val inArcs = arcSlotViews.values.flatten()
+                            .filter { view -> view.bindings.any { it.id == binding.id } }
                         Column(modifier = Modifier.weight(0.4f)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 gestureStrokes[binding.gestureId]?.let {
@@ -512,8 +513,7 @@ class KeyboardShortcutsActivity : ComponentActivity() {
             )
         }
         val arcs by repo.observeArcs().collectAsState(emptyList())
-        val arcItems by repo.observeArcItems().collectAsState(emptyList())
-        val allBindings by repo.observeBindings().collectAsState(emptyList())
+        val editorArcSlots by repo.arcSlots.collectAsState(emptyMap())
         var editorContextId by remember { mutableStateOf(target.contextId) }
         var detecting by remember { mutableStateOf(false) }
 
@@ -525,8 +525,8 @@ class KeyboardShortcutsActivity : ComponentActivity() {
         var addingToArc by remember { mutableStateOf(false) }
         LaunchedEffect(existing?.id) {
             if (existing != null) {
-                val refs = repo.observeArcItems().first()
-                    .filter { it.bindingId == existing.id }
+                val refs = repo.arcSlots.first().values.flatten()
+                    .filter { view -> view.bindings.any { it.id == existing.id } }
                     .map { it.arcId to it.slot }
                 originalArcRefs = refs
                 arcRefs = refs
@@ -908,24 +908,18 @@ class KeyboardShortcutsActivity : ComponentActivity() {
             } else {
                 // Same compass popup as the arc editor, occupants shown in
                 // place — picking a taken slot replaces what's there.
-                val slotDisplays = remember(
-                    arcItems, allBindings, contexts, arcRefs, arcForSlots.id
-                ) {
+                val slotDisplays = remember(editorArcSlots, arcRefs, arcForSlots.id) {
                     val map = HashMap<Int, ArcSlotDisplay>()
-                    arcItems.filter { it.arcId == arcForSlots.id }.forEach { item ->
-                        val itemBinding = item.bindingId?.let { id ->
-                            allBindings.firstOrNull { it.id == id }
-                        }
-                        map[item.slot] = ArcSlotDisplay(
-                            label = item.label.ifBlank { itemBinding?.label ?: "" },
-                            binding = itemBinding,
-                            icon = itemBinding?.icon
-                                ?: itemBinding?.targetContextId?.let { id ->
-                                    contexts.firstOrNull { it.id == id }?.icon
-                                }
+                    editorArcSlots[arcForSlots.id].orEmpty().forEach { view ->
+                        map[view.slot] = ArcSlotDisplay(
+                            label = view.label,
+                            bindings = view.bindings,
+                            icon = view.icon
                         )
                     }
                     arcRefs.filter { it.first == arcForSlots.id }.forEach { (_, s) ->
+                        // Pending membership: shown alongside whatever the
+                        // slot already runs.
                         map[s] = ArcSlotDisplay("This shortcut")
                     }
                     map

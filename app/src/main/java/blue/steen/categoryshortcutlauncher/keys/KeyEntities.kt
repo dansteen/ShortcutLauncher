@@ -63,19 +63,31 @@ data class ArcEntity(
 /**
  * One slot of an arc. [slot] is a compass position (0=N, 1=NE, 2=E, 3=SE,
  * 4=S, 5=SW, 6=W, 7=NW) — chosen by the user, stable forever, mirrored
- * left-right when the arc opens from the opposite edge. The slot runs a
- * shortcut ([bindingId]); an arc is just another trigger for it, alongside
- * key combos and gestures. A slot that should open another arc simply
- * holds a "show launch arc" shortcut. [label] overrides the shortcut's
- * label on the pill; blank means follow the shortcut.
+ * left-right when the arc opens from the opposite edge. The slot runs one
+ * or more shortcuts (ordered rows in [ArcItemBindingEntity]); an arc is
+ * just another trigger for them, alongside key combos and gestures. A
+ * slot that should open another arc simply holds a "show launch arc"
+ * shortcut. [label] overrides the pill's label; blank means follow the
+ * first shortcut.
  */
 @Entity(tableName = "arc_items")
 data class ArcItemEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val arcId: Long,
     val slot: Int,
-    val bindingId: Long?,
     val label: String = ""
+)
+
+/**
+ * One shortcut of an arc slot. A slot fires all its shortcuts in
+ * [position] order.
+ */
+@Entity(tableName = "arc_item_bindings")
+data class ArcItemBindingEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val itemId: Long,
+    val bindingId: Long,
+    val position: Int
 )
 
 /**
@@ -207,12 +219,12 @@ interface KeyDao {
     @Query("DELETE FROM key_bindings WHERE actionType = 'SHOW_ARC' AND argument = :arcIdText")
     suspend fun deleteBindingsShowingArc(arcIdText: String)
 
-    /** Arc slots holding those doomed SHOW_ARC shortcuts go with them. */
+    /** Slot rows holding those doomed SHOW_ARC shortcuts go with them. */
     @Query(
-        "DELETE FROM arc_items WHERE bindingId IN " +
+        "DELETE FROM arc_item_bindings WHERE bindingId IN " +
             "(SELECT id FROM key_bindings WHERE actionType = 'SHOW_ARC' AND argument = :arcIdText)"
     )
-    suspend fun deleteItemsForBindingsShowingArc(arcIdText: String)
+    suspend fun deleteJoinsForBindingsShowingArc(arcIdText: String)
 
     /** REPLACE keeps one item per (arc, slot) when re-inserting with the same id. */
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -224,14 +236,45 @@ interface KeyDao {
     @Query("DELETE FROM arc_items WHERE arcId = :arcId AND slot = :slot")
     suspend fun deleteArcItemAt(arcId: Long, slot: Int)
 
-    /** A deleted shortcut leaves its arcs: its slots disappear with it. */
-    @Query("DELETE FROM arc_items WHERE bindingId = :bindingId")
-    suspend fun deleteItemsForBinding(bindingId: Long)
+    @Query("SELECT * FROM arc_item_bindings")
+    fun observeArcItemBindings(): Flow<List<ArcItemBindingEntity>>
+
+    @Insert
+    suspend fun insertArcItemBinding(join: ArcItemBindingEntity): Long
+
+    @Query("DELETE FROM arc_item_bindings WHERE itemId = :itemId")
+    suspend fun deleteBindingsForItem(itemId: Long)
+
+    @Query(
+        "DELETE FROM arc_item_bindings WHERE itemId IN " +
+            "(SELECT id FROM arc_items WHERE arcId = :arcId)"
+    )
+    suspend fun deleteJoinsForArc(arcId: Long)
+
+    /** A deleted shortcut leaves every slot list it was part of. */
+    @Query("DELETE FROM arc_item_bindings WHERE bindingId = :bindingId")
+    suspend fun deleteJoinsForBinding(bindingId: Long)
 
     /** Same, but scoped to one slot (removing a single arc membership). */
     @Query(
-        "DELETE FROM arc_items WHERE arcId = :arcId AND slot = :slot " +
-            "AND bindingId = :bindingId"
+        "DELETE FROM arc_item_bindings WHERE bindingId = :bindingId AND itemId = " +
+            "(SELECT id FROM arc_items WHERE arcId = :arcId AND slot = :slot)"
     )
-    suspend fun deleteSlotForBinding(arcId: Long, slot: Int, bindingId: Long)
+    suspend fun deleteJoinForSlot(arcId: Long, slot: Int, bindingId: Long)
+
+    /** Slots left with no shortcuts at all vanish. */
+    @Query(
+        "DELETE FROM arc_items WHERE id NOT IN " +
+            "(SELECT DISTINCT itemId FROM arc_item_bindings)"
+    )
+    suspend fun deleteEmptyArcItems()
+
+    @Query("SELECT COUNT(*) FROM arc_item_bindings WHERE itemId = :itemId")
+    suspend fun countBindingsForItem(itemId: Long): Int
+
+    @Query(
+        "SELECT COUNT(*) FROM arc_item_bindings " +
+            "WHERE itemId = :itemId AND bindingId = :bindingId"
+    )
+    suspend fun countJoin(itemId: Long, bindingId: Long): Int
 }

@@ -107,52 +107,76 @@ class KeyShortcutRepository private constructor(context: Context) {
     suspend fun renameArc(id: Long, name: String) = dao.renameArc(id, name)
 
     suspend fun deleteArc(id: Long) {
+        dao.deleteJoinsForArc(id)
         dao.deleteArcItems(id)
         // Shortcuts whose action shows this arc go too — and their own arc
-        // memberships elsewhere must not dangle.
-        dao.deleteItemsForBindingsShowingArc(id.toString())
+        // memberships elsewhere must not dangle. Slots that held other
+        // shortcuts beside a doomed one survive with the rest.
+        dao.deleteJoinsForBindingsShowingArc(id.toString())
         dao.deleteBindingsShowingArc(id.toString())
+        dao.deleteEmptyArcItems()
         dao.deleteArc(id)
         if (_arcArea.value.rootArcId == id) {
             setArcArea(_arcArea.value.copy(rootArcId = null))
         }
     }
 
-    suspend fun putArcItem(item: ArcItemEntity) {
-        // One item per (arc, slot): replace whatever was there.
+    /**
+     * Replaces a slot with the given ordered shortcuts (one item per
+     * (arc, slot); an empty list clears the slot).
+     */
+    suspend fun putArcItem(item: ArcItemEntity, bindingIds: List<Long>) {
+        dao.getArcItemAt(item.arcId, item.slot)?.let { dao.deleteBindingsForItem(it.id) }
         dao.deleteArcItemAt(item.arcId, item.slot)
-        dao.insertArcItem(item)
+        if (bindingIds.isEmpty()) return
+        val itemId = dao.insertArcItem(item)
+        bindingIds.forEachIndexed { index, bindingId ->
+            dao.insertArcItemBinding(
+                ArcItemBindingEntity(itemId = itemId, bindingId = bindingId, position = index)
+            )
+        }
     }
 
-    suspend fun removeArcItem(arcId: Long, slot: Int) = dao.deleteArcItemAt(arcId, slot)
+    suspend fun removeArcItem(arcId: Long, slot: Int) {
+        dao.getArcItemAt(arcId, slot)?.let { dao.deleteBindingsForItem(it.id) }
+        dao.deleteArcItemAt(arcId, slot)
+    }
 
     /**
-     * Puts a shortcut into an arc slot from the shortcut editor. An existing
-     * item at the slot keeps its label override — only the shortcut
-     * reference changes hands.
+     * Puts a shortcut into an arc slot from the shortcut editor. An
+     * occupied slot keeps what it has — the shortcut is appended to the
+     * end of its firing order.
      */
     suspend fun placeBindingInArc(arcId: Long, slot: Int, bindingId: Long) {
         val existing = dao.getArcItemAt(arcId, slot)
-        putArcItem(
-            ArcItemEntity(
-                arcId = arcId,
-                slot = slot,
-                bindingId = bindingId,
-                label = existing?.label ?: ""
+        if (existing == null) {
+            val itemId = dao.insertArcItem(ArcItemEntity(arcId = arcId, slot = slot))
+            dao.insertArcItemBinding(
+                ArcItemBindingEntity(itemId = itemId, bindingId = bindingId, position = 0)
             )
-        )
+        } else if (dao.countJoin(existing.id, bindingId) == 0) {
+            dao.insertArcItemBinding(
+                ArcItemBindingEntity(
+                    itemId = existing.id,
+                    bindingId = bindingId,
+                    position = dao.countBindingsForItem(existing.id)
+                )
+            )
+        }
     }
 
-    /** Removes one arc membership. */
+    /** Removes one arc membership; a slot left empty vanishes. */
     suspend fun removeBindingFromArcSlot(arcId: Long, slot: Int, bindingId: Long) {
-        dao.deleteSlotForBinding(arcId, slot, bindingId)
+        dao.deleteJoinForSlot(arcId, slot, bindingId)
+        dao.deleteEmptyArcItems()
     }
 
     /**
-     * One arc slot resolved against its shortcut, ready for the overlay and
-     * editors: [label] already falls back from the override to the
-     * shortcut's label, and [icon] from the shortcut's own icon to its
-     * target context's icon (emoji or "file:<name>", see [ContextIcons]).
+     * One arc slot resolved against its shortcuts (in firing order), ready
+     * for the overlay and editors: [label] already falls back from the
+     * override to the first shortcut's label, and [icon] from the first
+     * shortcut's own icon to its target context's icon (emoji or
+     * "file:<name>", see [ContextIcons]).
      */
     data class ArcSlotView(
         val id: Long,
@@ -160,26 +184,31 @@ class KeyShortcutRepository private constructor(context: Context) {
         val slot: Int,
         val label: String,
         val icon: String?,
-        val binding: KeyBindingEntity?
+        val bindings: List<KeyBindingEntity>
     )
 
     val arcSlots: Flow<Map<Long, List<ArcSlotView>>> =
         combine(
-            dao.observeArcItems(), dao.observeBindings(), dao.observeContexts()
-        ) { items, bindings, contexts ->
+            dao.observeArcItems(), dao.observeArcItemBindings(),
+            dao.observeBindings(), dao.observeContexts()
+        ) { items, joins, bindings, contexts ->
             val bindingsById = bindings.associateBy { it.id }
+            val joinsByItem = joins.groupBy { it.itemId }
             val contextIcons = contexts.associate { it.id to it.icon }
             items.map { item ->
-                val binding = item.bindingId?.let { bindingsById[it] }
+                val slotBindings = joinsByItem[item.id].orEmpty()
+                    .sortedBy { it.position }
+                    .mapNotNull { bindingsById[it.bindingId] }
+                val primary = slotBindings.firstOrNull()
                 ArcSlotView(
                     id = item.id,
                     arcId = item.arcId,
                     slot = item.slot,
-                    label = item.label.ifBlank { binding?.label ?: "" },
-                    icon = binding?.icon
-                        ?: binding?.takeIf { it.actionType == KeyActionType.CONTEXT }
+                    label = item.label.ifBlank { primary?.label ?: "" },
+                    icon = primary?.icon
+                        ?: primary?.takeIf { it.actionType == KeyActionType.CONTEXT }
                             ?.targetContextId?.let { contextIcons[it] },
-                    binding = binding
+                    bindings = slotBindings
                 )
             }.groupBy { it.arcId }
         }
@@ -379,7 +408,8 @@ class KeyShortcutRepository private constructor(context: Context) {
 
     suspend fun deleteBinding(id: Long) {
         ContextIcons.delete(appContext, dao.getBindingIcon(id))
-        dao.deleteItemsForBinding(id)
+        dao.deleteJoinsForBinding(id)
+        dao.deleteEmptyArcItems()
         dao.deleteBinding(id)
     }
 

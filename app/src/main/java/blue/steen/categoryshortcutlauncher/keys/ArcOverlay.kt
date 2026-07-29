@@ -199,7 +199,8 @@ class ArcOverlayController(
     fun endDrag(fire: Boolean) {
         val item = highlighted
         hide()
-        if (fire) item?.binding?.let(fireBinding)
+        // A slot fires all its shortcuts, in their configured order.
+        if (fire) item?.bindings?.forEach(fireBinding)
     }
 
     /**
@@ -363,7 +364,7 @@ class ArcOverlayController(
                         }
                         continue
                     }
-                    val binding = slot.binding ?: continue
+                    val binding = slot.bindings.firstOrNull() ?: continue
                     if (binding.actionType != KeyActionType.LAUNCH) continue
                     val pkg = binding.targetPackage ?: continue
                     val cls = binding.targetClass ?: continue
@@ -410,7 +411,7 @@ class ArcOverlayController(
                 canvas.drawCircle(point.x, point.y, pillRadiusPx, pillStrokePaint)
                 // Arc-opening shortcuts get a second ring: "there's more
                 // behind this".
-                if (item.binding?.actionType == KeyActionType.SHOW_ARC) {
+                if (item.bindings.any { it.actionType == KeyActionType.SHOW_ARC }) {
                     canvas.drawCircle(point.x, point.y, pillRadiusPx - 4 * density, ringPaint)
                 }
                 val icon = icons[item.id]
@@ -508,10 +509,11 @@ class ArcOverlayController(
                 pillCenter(item, point)
                 hypot(x - point.x, y - point.y) <= pillRadiusPx * 1.2f
             }
-            // Tapping an item fires it (a show-arc shortcut then opens its
-            // arc right here); tapping anywhere else dismisses.
+            // Tapping an item fires its shortcuts in order (a show-arc
+            // shortcut then opens its arc right here); tapping anywhere
+            // else dismisses.
             hide()
-            tapped?.binding?.let(fireBinding)
+            tapped?.bindings?.forEach(fireBinding)
             return true
         }
     }

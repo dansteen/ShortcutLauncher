@@ -7,6 +7,7 @@ import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import blue.steen.categoryshortcutlauncher.keys.ArcEntity
+import blue.steen.categoryshortcutlauncher.keys.ArcItemBindingEntity
 import blue.steen.categoryshortcutlauncher.keys.ArcItemEntity
 import blue.steen.categoryshortcutlauncher.keys.GestureEntity
 import blue.steen.categoryshortcutlauncher.keys.KeyBindingEntity
@@ -17,9 +18,9 @@ import blue.steen.categoryshortcutlauncher.keys.KeyDao
     entities = [
         RegionEntity::class, ItemEntity::class, KeyContextEntity::class,
         KeyBindingEntity::class, GestureEntity::class,
-        ArcEntity::class, ArcItemEntity::class
+        ArcEntity::class, ArcItemEntity::class, ArcItemBindingEntity::class
     ],
-    version = 13,
+    version = 14,
     exportSchema = false
 )
 abstract class LauncherDatabase : RoomDatabase() {
@@ -296,6 +297,35 @@ abstract class LauncherDatabase : RoomDatabase() {
             }
         }
 
+        // A slot can now fire several shortcuts in order: bindings move
+        // from a column on arc_items into an ordered join table.
+        private val MIGRATION_13_14 = object : Migration(13, 14) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE `arc_item_bindings` " +
+                        "(`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`itemId` INTEGER NOT NULL, `bindingId` INTEGER NOT NULL, " +
+                        "`position` INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "INSERT INTO arc_item_bindings (itemId, bindingId, position) " +
+                        "SELECT id, bindingId, 0 FROM arc_items WHERE bindingId IS NOT NULL"
+                )
+                db.execSQL(
+                    "CREATE TABLE `arc_items_new` " +
+                        "(`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`arcId` INTEGER NOT NULL, `slot` INTEGER NOT NULL, " +
+                        "`label` TEXT NOT NULL)"
+                )
+                db.execSQL(
+                    "INSERT INTO arc_items_new (id, arcId, slot, label) " +
+                        "SELECT id, arcId, slot, label FROM arc_items"
+                )
+                db.execSQL("DROP TABLE arc_items")
+                db.execSQL("ALTER TABLE arc_items_new RENAME TO arc_items")
+            }
+        }
+
         @Volatile
         private var instance: LauncherDatabase? = null
 
@@ -308,7 +338,8 @@ abstract class LauncherDatabase : RoomDatabase() {
                 ).addMigrations(
                     MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5,
                     MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9,
-                    MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13
+                    MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13,
+                    MIGRATION_13_14
                 )
                     .build().also { instance = it }
             }
