@@ -5,6 +5,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -59,12 +60,14 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
@@ -484,6 +487,7 @@ class ArcActivity : ComponentActivity() {
      * opens. With a sub-arc the shortcut fires on entry (no lift) and the
      * arc recenters; without one it fires on finger lift.
      */
+    @OptIn(ExperimentalFoundationApi::class)
     @Composable
     private fun SlotShortcutDialog(
         repo: KeyShortcutRepository,
@@ -636,14 +640,28 @@ class ArcActivity : ComponentActivity() {
                         // a phone.
                         val listHeight = (LocalConfiguration.current.screenHeightDp.dp - 420.dp)
                             .coerceIn(160.dp, 300.dp)
-                        LazyColumn(modifier = Modifier.height(listHeight)) {
+                        // A standard list box: visible bounds so it reads as
+                        // scrollable, sticky full-width section headers with a
+                        // trailing chevron, indented rows beneath.
+                        LazyColumn(
+                            modifier = Modifier
+                                .height(listHeight)
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .border(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.outlineVariant,
+                                    RoundedCornerShape(8.dp)
+                                )
+                        ) {
                             grouped.forEach { (ctx, group) ->
                                 val isExpanded = searching || expandedGroups.contains(ctx?.id)
-                                item(key = "ctx-${ctx?.id ?: 0L}") {
+                                stickyHeader(key = "ctx-${ctx?.id ?: 0L}") {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         modifier = Modifier
                                             .fillMaxWidth()
+                                            .background(MaterialTheme.colorScheme.surfaceVariant)
                                             .clickable {
                                                 expandedGroups = if (expandedGroups.contains(ctx?.id)) {
                                                     expandedGroups - ctx?.id
@@ -651,19 +669,26 @@ class ArcActivity : ComponentActivity() {
                                                     expandedGroups + ctx?.id
                                                 }
                                             }
-                                            .padding(top = 6.dp, bottom = 2.dp)
+                                            .padding(horizontal = 12.dp, vertical = 10.dp)
                                     ) {
-                                        Icon(
-                                            Icons.Filled.ArrowDropDown,
-                                            contentDescription = null,
-                                            modifier = Modifier.rotate(
-                                                if (isExpanded) 0f else -90f
-                                            )
-                                        )
                                         ContextLabel(
                                             ctx?.icon,
-                                            "${ctx?.name ?: "Global"} (${group.size})",
-                                            style = MaterialTheme.typography.titleSmall
+                                            ctx?.name ?: "Global",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Text(
+                                            "${group.size}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.outline
+                                        )
+                                        Icon(
+                                            Icons.Filled.ArrowDropDown,
+                                            contentDescription =
+                                                if (isExpanded) "Collapse" else "Expand",
+                                            modifier = Modifier.rotate(
+                                                if (isExpanded) 180f else 0f
+                                            )
                                         )
                                     }
                                 }
@@ -681,11 +706,15 @@ class ArcActivity : ComponentActivity() {
                                                     if (isSelected) {
                                                         MaterialTheme.colorScheme.primaryContainer
                                                     } else {
-                                                        MaterialTheme.colorScheme.surface
-                                                    },
-                                                    RoundedCornerShape(8.dp)
+                                                        Color.Transparent
+                                                    }
                                                 )
-                                                .padding(horizontal = 8.dp, vertical = 6.dp)
+                                                .padding(
+                                                    start = 16.dp,
+                                                    end = 12.dp,
+                                                    top = 8.dp,
+                                                    bottom = 8.dp
+                                                )
                                         ) {
                                             gestureStrokes[b.gestureId]?.let {
                                                 GestureThumbnail(it, size = 24.dp)
@@ -708,6 +737,9 @@ class ArcActivity : ComponentActivity() {
                                                 }
                                             }
                                         }
+                                        HorizontalDivider(
+                                            color = MaterialTheme.colorScheme.surfaceVariant
+                                        )
                                     }
                                 }
                             }

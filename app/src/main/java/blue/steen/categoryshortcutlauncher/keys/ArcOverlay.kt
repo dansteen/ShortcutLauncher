@@ -30,19 +30,20 @@ import kotlinx.coroutines.withContext
  * paths are memorizable; opening from the left edge mirrors the slots
  * left-right. Two modes:
  *
- *  - Edge drag: the strip owns the pointer stream. Selection only changes
- *    while the finger is inside the ring (between the dead zone and the
- *    pills' inner edge); entering a pill freezes the selection until the
- *    finger comes back inside, so a flick-through keeps its target.
- *    Entering a container pill fires its shortcut (no lift) and recenters
- *    on its child arc, which zooms out from that point — graphics only, so
- *    a finger faster than the animation still selects against the final
- *    geometry. Lifting on a leaf fires it.
- *  - Float drag: the icon's own circle replaces both the dead zone and the
- *    commit boundary. Outside it the hover tracks the finger's direction
- *    continuously (no freeze), and crossing outward over a container
- *    activates it right at the rim; leaves fire on lift. The arc mirrors
- *    when the icon sits on the left half of the screen.
+ *  - Edge drag: the strip owns the pointer stream. Selection tracks the
+ *    finger inside the ring, on the arc band, and on the pills; it freezes
+ *    only beyond the pills' outer edge, so a flick-through keeps its
+ *    target. Crossing the pills' inner edge outward through a container
+ *    fires its shortcut (no lift) and recenters on its child arc, which
+ *    zooms out from that point — graphics only, so a finger faster than
+ *    the animation still selects against the final geometry. Lifting on a
+ *    leaf fires it.
+ *  - Float drag: a visible activation band (one arc segment per occupied
+ *    sector) sits a small gap past the icon — the icon's ring, moved
+ *    outward. Crossing into the band over a container activates it there;
+ *    outside the icon+gap the hover tracks the finger's direction
+ *    continuously, and leaves fire on lift. The arc mirrors when the icon
+ *    sits on the left half of the screen.
  *  - Tap (SHOW_ARC action): the overlay is touchable; tapping items walks
  *    or fires, tapping elsewhere dismisses.
  */
@@ -91,16 +92,27 @@ class ArcOverlayController(
         get() = (arcsById[currentArcId]?.radiusDp ?: 150) * density
 
     /**
-     * Boundary of the ring: the pills' inner edge. Selection updates only
-     * inside it; the finger entering a pill freezes the selection, and
-     * entering a container pill commits into its child arc.
+     * The pills' inner edge: crossing it outward through a container pill
+     * commits into the child arc. Selection keeps tracking out to the
+     * pills' outer edge ([outerPx]) and freezes only beyond that.
      */
     private val boundaryPx: Float get() = menuRadiusPx - pillRadiusPx
+    private val outerPx: Float get() = menuRadiusPx + pillRadiusPx
+
+    /**
+     * Float mode's activation band ("the icon ring, moved outward"): a
+     * visible arc drawn just past the icon, separated from it by a small
+     * gap so a twitch on the icon can't activate anything. Entering the
+     * band is the activation.
+     */
+    private val floatGapPx: Float get() = 14 * density
+    private val floatBandPx: Float get() = 24 * density
+    private val floatRimPx: Float get() = floatIconRadiusPx + floatGapPx
 
     private var view: ArcView? = null
     private var tapMode = false
     private var floatMode = false
-    private var insideStart = true
+    private var insideRim = true
     private var mirrored = false
     private var center = PointF()
     private var currentArcId = 0L
@@ -112,6 +124,7 @@ class ArcOverlayController(
         if (itemsByArc[rootArcId].isNullOrEmpty()) return
         tapMode = false
         floatMode = false
+        insideRim = true
         mirrored = mirroredEdge
         currentArcId = rootArcId
         // The center sits the arc's configured distance in from the edge
@@ -131,7 +144,7 @@ class ArcOverlayController(
         if (itemsByArc[rootArcId].isNullOrEmpty()) return
         tapMode = false
         floatMode = true
-        insideStart = true
+        insideRim = true
         mirrored = cx < context.resources.displayMetrics.widthPixels / 2f
         currentArcId = rootArcId
         center.set(cx, cy)
@@ -145,20 +158,21 @@ class ArcOverlayController(
         val dy = y - center.y
         val dist = hypot(dx, dy)
         if (floatMode) {
-            // Float mode: the icon's own circle is the whole geometry. The
-            // hover tracks the finger's direction everywhere outside it,
-            // and crossing outward over a container activates it right at
-            // the icon's rim — not out at the destination pill.
-            if (dist < floatIconRadiusPx) {
-                insideStart = true
+            // Float mode: the activation band sits a small gap past the
+            // icon. The hover tracks the finger's direction everywhere
+            // outside the icon+gap, and crossing outward into the band
+            // over a container activates it right there — not out at the
+            // destination pill.
+            if (dist < floatRimPx) {
+                insideRim = true
                 highlighted = null
             } else {
                 val was = highlighted?.id
                 highlighted = itemAt(dx, dy)
                 val now = highlighted
                 if (vibrateOnSelection && now != null && now.id != was) tick()
-                val crossing = insideStart
-                insideStart = false
+                val crossing = insideRim
+                insideRim = false
                 if (crossing && now != null && now.childArcId != null &&
                     !itemsByArc[now.childArcId].isNullOrEmpty()
                 ) {
@@ -166,31 +180,39 @@ class ArcOverlayController(
                     currentArcId = now.childArcId
                     center.set(x, y)
                     highlighted = null
-                    insideStart = true
+                    insideRim = true
                     v.startZoom()
                 }
             }
         } else if (dist < deadZonePx) {
             highlighted = null
+            insideRim = true
         } else {
-            // Edge mode: selection tracks the finger only inside the ring;
-            // once the finger enters a pill it stays frozen so flicking
-            // through an item keeps it selected wherever the finger ends up.
-            if (dist <= boundaryPx) {
+            // Edge mode: selection tracks the finger inside the ring, on
+            // the arc band, and on the pills themselves — it freezes only
+            // beyond the pills' outer edge, so a flick-through keeps its
+            // target. A crossing event always updates the selection first,
+            // so a fast flick can't slip past unselected.
+            val crossing = insideRim && dist >= boundaryPx
+            if (dist <= outerPx || crossing) {
                 val was = highlighted?.id
                 highlighted = itemAt(dx, dy)
                 val now = highlighted
                 if (vibrateOnSelection && now != null && now.id != was) tick()
             }
+            insideRim = dist < boundaryPx
             val item = highlighted
-            if (item != null && item.childArcId != null && dist >= boundaryPx &&
+            if (crossing && item != null && item.childArcId != null &&
                 !itemsByArc[item.childArcId].isNullOrEmpty()
             ) {
                 // Trigger-through: container shortcuts fire without a lift.
+                // Only a radial crossing commits — rotating onto a container
+                // at pill depth merely selects it.
                 item.binding?.let(fireBinding)
                 currentArcId = item.childArcId
                 center.set(x, y)
                 highlighted = null
+                insideRim = true
                 v.startZoom()
             }
         }
@@ -307,10 +329,21 @@ class ArcOverlayController(
         private val centerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = 0x906750A4.toInt()
         }
+        private val bandPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            color = 0x596750A4
+        }
+        private val bandHighlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            color = 0xF0D0BCFF.toInt()
+        }
         private val icons = HashMap<Long, Bitmap>()
         private val emojiIcons = HashMap<Long, String>()
         private val point = PointF()
         private val iconRect = RectF()
+        private val bandRect = RectF()
 
         /**
          * Entering a child arc zooms its graphics out from the new center.
@@ -382,6 +415,29 @@ class ArcOverlayController(
                 canvas.scale(scale, scale, center.x, center.y)
             }
             canvas.drawCircle(center.x, center.y, 7 * density, centerPaint)
+            if (floatMode) {
+                // The activation band: one arc segment per occupied sector,
+                // sitting a gap beyond the icon. Entering a segment is what
+                // activates, so it lights up with the hover.
+                val mid = floatRimPx + floatBandPx / 2
+                bandRect.set(
+                    center.x - mid, center.y - mid,
+                    center.x + mid, center.y + mid
+                )
+                bandPaint.strokeWidth = floatBandPx
+                bandHighlightPaint.strokeWidth = floatBandPx
+                for (item in items()) {
+                    if (item.slot !in 0..7) continue
+                    val slot = displaySlot(item)
+                    canvas.drawArc(
+                        bandRect,
+                        slot * 45f - 90f - 18f,
+                        36f,
+                        false,
+                        if (highlighted?.id == item.id) bandHighlightPaint else bandPaint
+                    )
+                }
+            }
             for (item in items()) {
                 if (item.slot !in 0..7) continue
                 pillCenter(item, point)
