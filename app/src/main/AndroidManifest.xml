@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:tools="http://schemas.android.com/tools"
     android:installLocation="internalOnly">
 
     <!-- Used only to look up an app's Play Store category when it is first seen. -->
@@ -9,15 +8,6 @@
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
     <!-- Haptic tick when a launch-arc pill is highlighted. -->
     <uses-permission android:name="android.permission.VIBRATE"/>
-    <!-- Auto-switching the default IME to the no-op keyboard while a
-         physical keyboard is connected. Not grantable through the UI:
-         the user runs
-         `adb shell pm grant blue.steen.categoryshortcutlauncher
-          android.permission.WRITE_SECURE_SETTINGS`
-         once; without it the option simply does nothing. -->
-    <uses-permission
-        android:name="android.permission.WRITE_SECURE_SETTINGS"
-        tools:ignore="ProtectedPermissions"/>
 
     <!-- Package visibility (Android 11+): required to list other apps' launcher
          activities and ACTION_CREATE_SHORTCUT activities when not currently the
@@ -181,21 +171,6 @@
             <meta-data
                 android:name="android.accessibilityservice"
                 android:resource="@xml/key_shortcut_service"/>
-        </service>
-
-        <!-- The no-op IME: shows nothing, so a focused text field with a
-             physical keyboard attached gets no soft-keyboard bar at all. -->
-        <service
-            android:name="blue.steen.categoryshortcutlauncher.keys.NoOpKeyboardService"
-            android:exported="true"
-            android:label="@string/noop_keyboard_name"
-            android:permission="android.permission.BIND_INPUT_METHOD">
-            <intent-filter>
-                <action android:name="android.view.InputMethod"/>
-            </intent-filter>
-            <meta-data
-                android:name="android.view.im"
-                android:resource="@xml/noop_method"/>
         </service>
 
         <!-- Physical-keyboard layouts (Caps Lock as Escape). Selectable in

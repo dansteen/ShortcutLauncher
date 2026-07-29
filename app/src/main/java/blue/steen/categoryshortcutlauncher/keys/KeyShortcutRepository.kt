@@ -348,27 +348,6 @@ class KeyShortcutRepository private constructor(context: Context) {
         _gestureArea.value = config
     }
 
-    // --------------------------------------------------------- no-op keyboard
-
-    /**
-     * Auto-switch to the no-op IME while a physical keyboard is connected
-     * (and back afterwards). Needs WRITE_SECURE_SETTINGS, granted via adb.
-     */
-    private val _noopImeAutoSwitch =
-        MutableStateFlow(prefs.getBoolean(PREF_NOOP_IME_AUTO, false))
-    val noopImeAutoSwitch: StateFlow<Boolean> = _noopImeAutoSwitch
-
-    fun setNoopImeAutoSwitch(enabled: Boolean) {
-        prefs.edit().putBoolean(PREF_NOOP_IME_AUTO, enabled).apply()
-        _noopImeAutoSwitch.value = enabled
-    }
-
-    /** The IME that was default before we took over, to restore on unplug. */
-    fun savePreviousIme(id: String?) {
-        prefs.edit().putString(PREF_NOOP_IME_PREVIOUS, id).apply()
-    }
-
-    fun previousIme(): String? = prefs.getString(PREF_NOOP_IME_PREVIOUS, null)
 
     fun activateContext(contextId: Long?) {
         _activeContextId.value = contextId
@@ -441,8 +420,6 @@ class KeyShortcutRepository private constructor(context: Context) {
         private const val PREF_ARC_EDGES_HIDE_KB = "arc_edges_hide_hw_kb"
         private const val PREF_ARC_FLOAT_HIDE_KB = "arc_float_hide_hw_kb"
         private const val PREF_GESTURE_HIDE_KB = "gesture_hide_hw_kb"
-        private const val PREF_NOOP_IME_AUTO = "noop_ime_auto_switch"
-        private const val PREF_NOOP_IME_PREVIOUS = "noop_ime_previous"
 
         const val META_MASK = KeyEvent.META_CTRL_ON or KeyEvent.META_ALT_ON or
             KeyEvent.META_SHIFT_ON or KeyEvent.META_META_ON

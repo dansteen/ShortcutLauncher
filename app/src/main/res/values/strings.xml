@@ -4,5 +4,4 @@
     <string name="keyboard_shortcuts">Shortcuts</string>
     <string name="layout_caps_as_esc">English (US), Caps Lock as Escape</string>
     <string name="key_service_description">Lets Direct Launcher run your configured shortcuts (launch apps, switch contexts) from anywhere, via keyboard combos and drawn gestures. Key events are only matched against your shortcuts and are never recorded.</string>
-    <string name="noop_keyboard_name">Direct Launcher no-op keyboard</string>
 </resources>

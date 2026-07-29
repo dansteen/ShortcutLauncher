@@ -24,7 +24,6 @@ import androidx.compose.material.icons.filled.Gesture
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.KeyboardCommandKey
-import androidx.compose.material.icons.filled.KeyboardHide
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Wallpaper
 import androidx.compose.material3.AlertDialog
@@ -38,7 +37,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -48,7 +46,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalLifecycleOwner
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -184,18 +181,6 @@ class SettingsActivity : ComponentActivity() {
                 startActivity(Intent(Settings.ACTION_HARD_KEYBOARD_SETTINGS))
             }
 
-            var noopDialog by remember { mutableStateOf(false) }
-            SettingsRow(
-                icon = Icons.Filled.KeyboardHide,
-                title = "No-op keyboard",
-                subtitle = "Kill the soft-keyboard bar when typing on a physical keyboard"
-            ) {
-                noopDialog = true
-            }
-            if (noopDialog) {
-                NoOpKeyboardDialog(onDismiss = { noopDialog = false })
-            }
-
             SettingsRow(
                 icon = Icons.Filled.Home,
                 title = "Change default launcher",
@@ -214,88 +199,6 @@ class SettingsActivity : ComponentActivity() {
             }
         }
 
-    }
-
-    /**
-     * The no-op IME: a keyboard that shows nothing. Enabled here as an
-     * automatic switch — when a physical keyboard connects, the service
-     * makes it the default IME (so no soft-keyboard bar appears over text
-     * fields) and restores the previous keyboard on disconnect. The
-     * switching itself needs WRITE_SECURE_SETTINGS, granted once over adb.
-     */
-    @Composable
-    private fun NoOpKeyboardDialog(onDismiss: () -> Unit) {
-        val repo = remember { KeyShortcutRepository.get(this) }
-        val autoSwitch by repo.noopImeAutoSwitch.collectAsState()
-        val permissionGranted = remember {
-            checkSelfPermission(android.Manifest.permission.WRITE_SECURE_SETTINGS) ==
-                android.content.pm.PackageManager.PERMISSION_GRANTED
-        }
-        AlertDialog(
-            onDismissRequest = onDismiss,
-            title = { Text("No-op keyboard") },
-            text = {
-                Column {
-                    Text(
-                        "With a physical keyboard connected, Android still pops " +
-                            "up the soft keyboard's toolbar over every text " +
-                            "field. The no-op keyboard is an input method that " +
-                            "shows nothing at all — hardware keys work normally.",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth().padding(top = 12.dp)
-                    ) {
-                        Text(
-                            "Switch to it automatically while a physical " +
-                                "keyboard is connected, and back when it " +
-                                "disconnects",
-                            modifier = Modifier.weight(1f),
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                        Switch(
-                            checked = autoSwitch,
-                            onCheckedChange = { repo.setNoopImeAutoSwitch(it) }
-                        )
-                    }
-                    if (!permissionGranted) {
-                        Text(
-                            "Switching keyboards programmatically needs a " +
-                                "one-time permission grant over adb:",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.padding(top = 8.dp)
-                        )
-                        Text(
-                            "adb shell pm grant $packageName " +
-                                "android.permission.WRITE_SECURE_SETTINGS",
-                            style = MaterialTheme.typography.bodySmall.copy(
-                                fontFamily = FontFamily.Monospace
-                            ),
-                            modifier = Modifier.padding(top = 4.dp)
-                        )
-                    } else {
-                        Text(
-                            "adb permission granted — automatic switching is " +
-                                "ready.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.outline,
-                            modifier = Modifier.padding(top = 8.dp)
-                        )
-                    }
-                    TextButton(
-                        onClick = {
-                            startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))
-                        },
-                        modifier = Modifier.padding(top = 4.dp)
-                    ) { Text("Open system keyboard list") }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = onDismiss) { Text("Done") }
-            }
-        )
     }
 
     @Composable

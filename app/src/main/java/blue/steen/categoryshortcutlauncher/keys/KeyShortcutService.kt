@@ -9,7 +9,6 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.hardware.input.InputManager
 import android.content.pm.LauncherApps
@@ -24,7 +23,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Process
-import android.provider.Settings
 import android.util.Log
 import android.view.Gravity
 import android.view.InputDevice
@@ -135,9 +133,6 @@ class KeyShortcutService : AccessibilityService() {
         scope.launch {
             repo.arcArea.collect { applyArcArea(it) }
         }
-        scope.launch {
-            repo.noopImeAutoSwitch.collect { applyImeAutoSwitch() }
-        }
     }
 
     // ---------------------------------------------------- physical keyboard
@@ -157,53 +152,6 @@ class KeyShortcutService : AccessibilityService() {
         // Zones with "hide with keyboard" set come and go with the keyboard.
         lastGestureArea?.let { applyGestureArea(it) }
         lastArcArea?.let { applyArcArea(it) }
-        applyImeAutoSwitch()
-    }
-
-    /**
-     * With the option on (and WRITE_SECURE_SETTINGS granted once via adb),
-     * a physical keyboard makes the no-op IME the default so no soft
-     * keyboard bar appears; disconnecting restores whatever was default
-     * before. Without the permission this quietly does nothing.
-     */
-    private fun applyImeAutoSwitch() {
-        if (checkSelfPermission(android.Manifest.permission.WRITE_SECURE_SETTINGS) !=
-            PackageManager.PERMISSION_GRANTED
-        ) {
-            return
-        }
-        val repo = KeyShortcutRepository.get(this)
-        val ourId = ComponentName(this, NoOpKeyboardService::class.java).flattenToShortString()
-        try {
-            val current = Settings.Secure.getString(
-                contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD
-            )
-            val wantOurs = repo.noopImeAutoSwitch.value && keyboardPresent
-            if (wantOurs && current != ourId) {
-                repo.savePreviousIme(current)
-                // The IME must be in the enabled list before it can be default.
-                val enabledKey = "enabled_input_methods"
-                val enabled = Settings.Secure.getString(contentResolver, enabledKey) ?: ""
-                val already = enabled.split(':').any { it.substringBefore(';') == ourId }
-                if (!already) {
-                    Settings.Secure.putString(
-                        contentResolver, enabledKey,
-                        if (enabled.isBlank()) ourId else "$enabled:$ourId"
-                    )
-                }
-                Settings.Secure.putString(
-                    contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD, ourId
-                )
-            } else if (!wantOurs && current == ourId) {
-                repo.previousIme()?.takeIf { it != ourId }?.let { previous ->
-                    Settings.Secure.putString(
-                        contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD, previous
-                    )
-                }
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "IME auto-switch failed", e)
-        }
     }
 
     /**
