@@ -38,12 +38,11 @@ import kotlinx.coroutines.withContext
  *    zooms out from that point — graphics only, so a finger faster than
  *    the animation still selects against the final geometry. Lifting on a
  *    leaf fires it.
- *  - Float drag: a visible activation band (one arc segment per occupied
- *    sector) sits a small gap past the icon — the icon's ring, moved
- *    outward. Crossing into the band over a container activates it there;
- *    outside the icon+gap the hover tracks the finger's direction
- *    continuously, and leaves fire on lift. The arc mirrors when the icon
- *    sits on the left half of the screen.
+ *  - Float drag: the activation rim sits a small gap past the icon — the
+ *    icon's ring, moved outward. Crossing it over a container activates
+ *    that item right there; outside the icon+gap the hover tracks the
+ *    finger's direction continuously, and leaves fire on lift. The arc
+ *    mirrors when the icon sits on the left half of the screen.
  *  - Tap (SHOW_ARC action): the overlay is touchable; tapping items walks
  *    or fires, tapping elsewhere dismisses.
  */
@@ -100,13 +99,12 @@ class ArcOverlayController(
     private val outerPx: Float get() = menuRadiusPx + pillRadiusPx
 
     /**
-     * Float mode's activation band ("the icon ring, moved outward"): a
-     * visible arc drawn just past the icon, separated from it by a small
-     * gap so a twitch on the icon can't activate anything. Entering the
-     * band is the activation.
+     * Float mode's activation rim ("the icon ring, moved outward"): a
+     * small gap past the icon's edge, so a twitch on the icon can't
+     * activate anything. Crossing it is the activation — undrawn, the
+     * pills themselves are the visual.
      */
     private val floatGapPx: Float get() = 14 * density
-    private val floatBandPx: Float get() = 24 * density
     private val floatRimPx: Float get() = floatIconRadiusPx + floatGapPx
 
     private var view: ArcView? = null
@@ -329,21 +327,10 @@ class ArcOverlayController(
         private val centerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = 0x906750A4.toInt()
         }
-        private val bandPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeCap = Paint.Cap.ROUND
-            color = 0x596750A4
-        }
-        private val bandHighlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeCap = Paint.Cap.ROUND
-            color = 0xF0D0BCFF.toInt()
-        }
         private val icons = HashMap<Long, Bitmap>()
         private val emojiIcons = HashMap<Long, String>()
         private val point = PointF()
         private val iconRect = RectF()
-        private val bandRect = RectF()
 
         /**
          * Entering a child arc zooms its graphics out from the new center.
@@ -415,29 +402,6 @@ class ArcOverlayController(
                 canvas.scale(scale, scale, center.x, center.y)
             }
             canvas.drawCircle(center.x, center.y, 7 * density, centerPaint)
-            if (floatMode) {
-                // The activation band: one arc segment per occupied sector,
-                // sitting a gap beyond the icon. Entering a segment is what
-                // activates, so it lights up with the hover.
-                val mid = floatRimPx + floatBandPx / 2
-                bandRect.set(
-                    center.x - mid, center.y - mid,
-                    center.x + mid, center.y + mid
-                )
-                bandPaint.strokeWidth = floatBandPx
-                bandHighlightPaint.strokeWidth = floatBandPx
-                for (item in items()) {
-                    if (item.slot !in 0..7) continue
-                    val slot = displaySlot(item)
-                    canvas.drawArc(
-                        bandRect,
-                        slot * 45f - 90f - 18f,
-                        36f,
-                        false,
-                        if (highlighted?.id == item.id) bandHighlightPaint else bandPaint
-                    )
-                }
-            }
             for (item in items()) {
                 if (item.slot !in 0..7) continue
                 pillCenter(item, point)
