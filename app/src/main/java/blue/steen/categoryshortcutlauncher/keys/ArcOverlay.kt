@@ -34,18 +34,16 @@ import kotlinx.coroutines.withContext
  *  - Edge drag: the strip owns the pointer stream. Selection tracks the
  *    finger inside the ring, on the arc band, and on the pills; it freezes
  *    only beyond the pills' outer edge, so a flick-through keeps its
- *    target. Crossing the pills' inner edge outward through a container
- *    fires its shortcut (no lift) and recenters on its child arc, which
- *    zooms out from that point — graphics only, so a finger faster than
- *    the animation still selects against the final geometry. Lifting on a
- *    leaf fires it.
+ *    target. Lifting on an item fires it.
  *  - Float drag: the activation rim sits a small gap past the icon — the
- *    icon's ring, moved outward. Crossing it over a container activates
- *    that item right there; outside the icon+gap the hover tracks the
- *    finger's direction continuously, and leaves fire on lift. The arc
+ *    icon's ring, moved outward. Outside it the hover tracks the finger's
+ *    direction continuously; lifting fires the hovered item. The arc
  *    mirrors when the icon sits on the left half of the screen.
- *  - Tap (SHOW_ARC action): the overlay is touchable; tapping items walks
- *    or fires, tapping elsewhere dismisses.
+ *  - Tap ("show launch arc" action): the overlay is touchable and sticky —
+ *    it stays until an item is tapped (firing it) or a tap lands outside
+ *    the pills. Arcs nest through this: a slot holding a show-arc shortcut
+ *    fires it like any other, and the new arc opens where the finger last
+ *    was (the caller picks the anchor).
  */
 class ArcOverlayController(
     private val context: Context,
@@ -92,12 +90,17 @@ class ArcOverlayController(
         get() = (arcsById[currentArcId]?.radiusDp ?: 150) * density
 
     /**
-     * The pills' inner edge: crossing it outward through a container pill
-     * commits into the child arc. Selection keeps tracking out to the
-     * pills' outer edge ([outerPx]) and freezes only beyond that.
+     * The pills' inner edge. Selection keeps tracking out to the pills'
+     * outer edge ([outerPx]) and freezes only beyond that.
      */
     private val boundaryPx: Float get() = menuRadiusPx - pillRadiusPx
     private val outerPx: Float get() = menuRadiusPx + pillRadiusPx
+
+    /**
+     * Where the finger last was, screen coordinates — the anchor for an
+     * arc opened by a shortcut fired from this one (or from a gesture).
+     */
+    val lastPointer = PointF()
 
     /**
      * Float mode's activation rim ("the icon ring, moved outward"): a
@@ -153,35 +156,20 @@ class ArcOverlayController(
 
     fun dragMove(x: Float, y: Float) {
         val v = view ?: return
+        lastPointer.set(x, y)
         val dx = x - center.x
         val dy = y - center.y
         val dist = hypot(dx, dy)
         if (floatMode) {
-            // Float mode: the activation band sits a small gap past the
-            // icon. The hover tracks the finger's direction everywhere
-            // outside the icon+gap, and crossing outward into the band
-            // over a container activates it right there — not out at the
-            // destination pill.
+            // Float mode: outside the icon+gap the hover tracks the
+            // finger's direction continuously.
             if (dist < floatRimPx) {
-                insideRim = true
                 highlighted = null
             } else {
                 val was = highlighted?.id
                 highlighted = itemAt(dx, dy)
                 val now = highlighted
                 if (vibrateOnSelection && now != null && now.id != was) tick()
-                val crossing = insideRim
-                insideRim = false
-                if (crossing && now != null && now.childArcId != null &&
-                    !itemsByArc[now.childArcId].isNullOrEmpty()
-                ) {
-                    now.binding?.let(fireBinding)
-                    currentArcId = now.childArcId
-                    center.set(x, y)
-                    highlighted = null
-                    insideRim = true
-                    v.startZoom()
-                }
             }
         } else if (dist < deadZonePx) {
             highlighted = null
@@ -200,20 +188,6 @@ class ArcOverlayController(
                 if (vibrateOnSelection && now != null && now.id != was) tick()
             }
             insideRim = dist < boundaryPx
-            val item = highlighted
-            if (crossing && item != null && item.childArcId != null &&
-                !itemsByArc[item.childArcId].isNullOrEmpty()
-            ) {
-                // Trigger-through: container shortcuts fire without a lift.
-                // Only a radial crossing commits — rotating onto a container
-                // at pill depth merely selects it.
-                item.binding?.let(fireBinding)
-                currentArcId = item.childArcId
-                center.set(x, y)
-                highlighted = null
-                insideRim = true
-                v.startZoom()
-            }
         }
         v.invalidate()
     }
@@ -228,15 +202,22 @@ class ArcOverlayController(
         if (fire) item?.binding?.let(fireBinding)
     }
 
-    fun showTapMode(rootArcId: Long) {
+    /**
+     * Shows the arc sticky (tap-driven) around the given anchor: it stays
+     * until an item is tapped or a tap lands away from the pills. The arc
+     * mirrors when the anchor sits on the left half of the screen, so
+     * pills always open toward screen center.
+     */
+    fun showTapMode(rootArcId: Long, cx: Float, cy: Float) {
         if (itemsByArc[rootArcId].isNullOrEmpty()) return
         tapMode = true
-        mirrored = false
+        floatMode = false
+        mirrored = cx < context.resources.displayMetrics.widthPixels / 2f
         currentArcId = rootArcId
         highlighted = null
-        val metrics = context.resources.displayMetrics
-        center.set(metrics.widthPixels / 2f, metrics.heightPixels / 2f)
+        center.set(cx, cy)
         show(touchable = true)
+        view?.startZoom()
     }
 
     fun hide() {
@@ -427,8 +408,9 @@ class ArcOverlayController(
                     if (isHighlighted) highlightPaint else pillPaint
                 )
                 canvas.drawCircle(point.x, point.y, pillRadiusPx, pillStrokePaint)
-                // Containers get a second ring: "there's more behind this".
-                if (item.childArcId != null) {
+                // Arc-opening shortcuts get a second ring: "there's more
+                // behind this".
+                if (item.binding?.actionType == KeyActionType.SHOW_ARC) {
                     canvas.drawCircle(point.x, point.y, pillRadiusPx - 4 * density, ringPaint)
                 }
                 val icon = icons[item.id]
@@ -468,9 +450,9 @@ class ArcOverlayController(
         /**
          * The activation area, made visible: each occupied direction gets
          * a tinted 45° wedge from just outside the center (dead zone, or
-         * the icon rim in float mode) out to the pills' inner edge — where
-         * selection freezes and containers commit — with divider lines
-         * between neighboring wedges. The hovered wedge tints stronger.
+         * the icon rim in float mode) out to the pills' inner edge, with
+         * divider lines between neighboring wedges. The hovered wedge
+         * tints stronger.
          */
         private fun drawActivationSectors(canvas: Canvas) {
             val innerR = if (floatMode) floatRimPx else deadZonePx
@@ -521,32 +503,21 @@ class ArcOverlayController(
             if (event.actionMasked != MotionEvent.ACTION_UP) return true
             val x = event.x
             val y = event.y
+            lastPointer.set(x, y)
             val tapped = items().firstOrNull { item ->
                 pillCenter(item, point)
                 hypot(x - point.x, y - point.y) <= pillRadiusPx * 1.2f
             }
-            when {
-                tapped == null -> hide()
-                tapped.childArcId != null &&
-                    !itemsByArc[tapped.childArcId].isNullOrEmpty() -> {
-                    tapped.binding?.let(fireBinding)
-                    currentArcId = tapped.childArcId
-                    pillCenter(tapped, point)
-                    center.set(point.x, point.y)
-                    highlighted = null
-                    startZoom()
-                }
-                else -> {
-                    hide()
-                    tapped.binding?.let(fireBinding)
-                }
-            }
+            // Tapping an item fires it (a show-arc shortcut then opens its
+            // arc right here); tapping anywhere else dismisses.
+            hide()
+            tapped?.binding?.let(fireBinding)
             return true
         }
     }
 
     companion object {
-        /** Child-arc zoom duration; very quick, graphics only. */
+        /** Arc appear-zoom duration; very quick, graphics only. */
         private const val ZOOM_MS = 110f
         private const val D = 0.70710677f
         val SLOT_DX = floatArrayOf(0f, D, 1f, D, 0f, -D, -1f, -D)

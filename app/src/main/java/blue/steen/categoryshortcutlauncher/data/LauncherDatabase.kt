@@ -19,7 +19,7 @@ import blue.steen.categoryshortcutlauncher.keys.KeyDao
         KeyBindingEntity::class, GestureEntity::class,
         ArcEntity::class, ArcItemEntity::class
     ],
-    version = 12,
+    version = 13,
     exportSchema = false
 )
 abstract class LauncherDatabase : RoomDatabase() {
@@ -236,6 +236,66 @@ abstract class LauncherDatabase : RoomDatabase() {
             }
         }
 
+        // Sub-arcs stop being a per-slot setting: a slot that opens another
+        // arc now simply holds a "show launch arc" shortcut. Slots whose
+        // only purpose was the sub-arc get one created (reusing an existing
+        // SHOW_ARC shortcut when possible); slots that also carried a
+        // shortcut keep it and drop the nesting. Then childArcId goes away.
+        private val MIGRATION_12_13 = object : Migration(12, 13) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                val cursor = db.query(
+                    "SELECT id, childArcId FROM arc_items " +
+                        "WHERE childArcId IS NOT NULL AND bindingId IS NULL"
+                )
+                while (cursor.moveToNext()) {
+                    val itemId = cursor.getLong(0)
+                    val childId = cursor.getLong(1)
+                    var bindingId: Long? = null
+                    val match = db.query(
+                        "SELECT id FROM key_bindings WHERE actionType = 'SHOW_ARC' " +
+                            "AND argument = ? LIMIT 1",
+                        arrayOf<Any>(childId.toString())
+                    )
+                    if (match.moveToFirst()) bindingId = match.getLong(0)
+                    match.close()
+                    if (bindingId == null) {
+                        var name = "Arc"
+                        val arc = db.query(
+                            "SELECT name FROM arcs WHERE id = ?", arrayOf<Any>(childId)
+                        )
+                        if (arc.moveToFirst()) name = arc.getString(0)
+                        arc.close()
+                        val insert = db.compileStatement(
+                            "INSERT INTO key_bindings (contextId, keyCode, metaMask, " +
+                                "actionType, targetPackage, targetClass, targetContextId, " +
+                                "label, argument, gestureId, icon) " +
+                                "VALUES (NULL, NULL, NULL, 'SHOW_ARC', NULL, NULL, NULL, " +
+                                "?, ?, NULL, NULL)"
+                        )
+                        insert.bindString(1, name)
+                        insert.bindString(2, childId.toString())
+                        bindingId = insert.executeInsert()
+                    }
+                    db.execSQL(
+                        "UPDATE arc_items SET bindingId = $bindingId WHERE id = $itemId"
+                    )
+                }
+                cursor.close()
+                db.execSQL(
+                    "CREATE TABLE `arc_items_new` " +
+                        "(`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`arcId` INTEGER NOT NULL, `slot` INTEGER NOT NULL, " +
+                        "`bindingId` INTEGER, `label` TEXT NOT NULL)"
+                )
+                db.execSQL(
+                    "INSERT INTO arc_items_new (id, arcId, slot, bindingId, label) " +
+                        "SELECT id, arcId, slot, bindingId, label FROM arc_items"
+                )
+                db.execSQL("DROP TABLE arc_items")
+                db.execSQL("ALTER TABLE arc_items_new RENAME TO arc_items")
+            }
+        }
+
         @Volatile
         private var instance: LauncherDatabase? = null
 
@@ -248,7 +308,7 @@ abstract class LauncherDatabase : RoomDatabase() {
                 ).addMigrations(
                     MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5,
                     MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9,
-                    MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12
+                    MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13
                 )
                     .build().also { instance = it }
             }

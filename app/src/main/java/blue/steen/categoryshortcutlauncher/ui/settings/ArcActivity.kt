@@ -414,23 +414,17 @@ class ArcActivity : ComponentActivity() {
         // slot config dialog on top, so closing it lands back on the compass.
         val openArc = arcs.firstOrNull { it.id == openArcId }
         if (openArc != null) {
-            val slotDisplays = remember(items, bindings, arcs, contexts, openArc.id) {
+            val slotDisplays = remember(items, bindings, contexts, openArc.id) {
                 items.filter { it.arcId == openArc.id }.associate { item ->
-                    val childName = item.childArcId?.let { id ->
-                        arcs.firstOrNull { it.id == id }?.name
-                    }
                     val binding = item.bindingId?.let { id ->
                         bindings.firstOrNull { it.id == id }
                     }
                     item.slot to ArcSlotDisplay(
-                        label = item.label.ifBlank {
-                            binding?.label ?: childName ?: ""
-                        },
+                        label = item.label.ifBlank { binding?.label ?: "" },
                         binding = binding,
                         icon = binding?.icon ?: binding?.targetContextId?.let { id ->
                             contexts.firstOrNull { it.id == id }?.icon
-                        },
-                        childArcName = childName
+                        }
                     )
                 }
             }
@@ -479,7 +473,6 @@ class ArcActivity : ComponentActivity() {
                     arcName = openArc.name,
                     slot = slot,
                     existing = items.firstOrNull { it.arcId == openArc.id && it.slot == slot },
-                    arcs = arcs.filter { it.id != openArc.id },
                     onDone = { editSlot = null }
                 )
             }
@@ -515,9 +508,9 @@ class ArcActivity : ComponentActivity() {
     }
 
     /**
-     * Configures one slot: which shortcut it runs and/or which sub-arc it
-     * opens. With a sub-arc the shortcut fires on entry (no lift) and the
-     * arc recenters; without one it fires on finger lift.
+     * Configures one slot: which shortcut it runs (a "show launch arc"
+     * shortcut makes the slot open another arc), plus an optional label
+     * override.
      */
     @OptIn(ExperimentalFoundationApi::class)
     @Composable
@@ -527,7 +520,6 @@ class ArcActivity : ComponentActivity() {
         arcName: String,
         slot: Int,
         existing: ArcItemEntity?,
-        arcs: List<ArcEntity>,
         onDone: () -> Unit
     ) {
         val bindings by repo.observeBindings().collectAsState(emptyList())
@@ -536,7 +528,6 @@ class ArcActivity : ComponentActivity() {
         val gestureStrokes = remember(gestures) { gestures.associate { it.id to it.stroke } }
 
         var bindingId by remember { mutableStateOf(existing?.bindingId) }
-        var childArcId by remember { mutableStateOf(existing?.childArcId) }
         var label by remember { mutableStateOf(existing?.label ?: "") }
         var query by remember { mutableStateOf("") }
         val searchFocus = remember { FocusRequester() }
@@ -566,16 +557,12 @@ class ArcActivity : ComponentActivity() {
                 .filter { it.second.isNotEmpty() }
         }
         val searching = query.isNotBlank()
-        val effectiveLabel = label.ifBlank {
-            selected?.label ?: arcs.firstOrNull { it.id == childArcId }?.name ?: ""
-        }
-        // A slot needs somewhere to go: a shortcut, a sub-arc, or both.
-        val canSave = bindingId != null || childArcId != null
+        val effectiveLabel = label.ifBlank { selected?.label ?: "" }
+        val canSave = bindingId != null
 
         // Picking a shortcut is the common case: persist and close in one
-        // tap. Save stays for sub-arc/label-only edits.
+        // tap. Save stays for label-only edits.
         fun saveWith(chosenBindingId: Long?) {
-            val chosenChild = childArcId
             val override = label.trim()
             lifecycleScope.launch {
                 repo.putArcItem(
@@ -584,8 +571,7 @@ class ArcActivity : ComponentActivity() {
                         arcId = arcId,
                         slot = slot,
                         bindingId = chosenBindingId,
-                        label = override,
-                        childArcId = chosenChild
+                        label = override
                     )
                 )
             }
@@ -597,37 +583,8 @@ class ArcActivity : ComponentActivity() {
             title = { Text(arcSlotText(arcName, slot)) },
             text = {
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    Text("Sub-arc", style = MaterialTheme.typography.titleSmall)
-                    Text(
-                        "If set, sliding here opens the sub-arc (and runs the " +
-                            "shortcut immediately, if one is set). Otherwise " +
-                            "the shortcut runs on finger lift.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.outline
-                    )
-                    var menu by remember { mutableStateOf(false) }
-                    Box(modifier = Modifier.padding(top = 4.dp)) {
-                        PickerButton(
-                            text = arcs.firstOrNull { it.id == childArcId }?.name
-                                ?: "None — choose a sub-arc",
-                            onClick = { menu = true }
-                        )
-                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                            DropdownMenuItem(
-                                text = { Text("None") },
-                                onClick = { menu = false; childArcId = null }
-                            )
-                            arcs.forEach { a ->
-                                DropdownMenuItem(
-                                    text = { Text(a.name) },
-                                    onClick = { menu = false; childArcId = a.id }
-                                )
-                            }
-                        }
-                    }
-
-                    // Left empty, the pill label follows the shortcut (or the
-                    // sub-arc's name) — shown here as the placeholder.
+                    // Left empty, the pill label follows the shortcut —
+                    // shown here as the placeholder.
                     OutlinedTextField(
                         value = label,
                         onValueChange = { label = it },

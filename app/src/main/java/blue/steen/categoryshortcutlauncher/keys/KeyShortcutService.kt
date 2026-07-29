@@ -16,6 +16,7 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
+import android.graphics.PointF
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.media.AudioManager
@@ -112,7 +113,12 @@ class KeyShortcutService : AccessibilityService() {
                 applyGestureArea(it)
             }
         }
-        val controller = ArcOverlayController(this, scope) { binding -> runAction(binding) }
+        val controller = ArcOverlayController(this, scope) { binding ->
+            // Fired from an arc interaction: the finger's last position
+            // anchors any arc this shortcut opens.
+            val at = arcController?.lastPointer
+            runAction(binding, at?.let { PointF(it.x, it.y) })
+        }
         arcController = controller
         scope.launch {
             repo.arcSlots.collect { controller.itemsByArc = it }
@@ -191,7 +197,7 @@ class KeyShortcutService : AccessibilityService() {
         return true
     }
 
-    private fun runAction(binding: KeyBindingEntity) {
+    private fun runAction(binding: KeyBindingEntity, origin: PointF? = null) {
         when (binding.actionType) {
             KeyActionType.LAUNCH -> launchApp(binding)
             KeyActionType.CONSOLE -> tryStart(
@@ -199,7 +205,7 @@ class KeyShortcutService : AccessibilityService() {
             )
             KeyActionType.SHOW_ARC -> {
                 val arcId = binding.argument?.toLongOrNull()
-                if (arcId != null) arcController?.showTapMode(arcId)
+                if (arcId != null) showArcSticky(arcId, origin)
             }
             KeyActionType.CONTEXT -> {
                 KeyShortcutRepository.get(this).activateContext(binding.targetContextId)
@@ -297,6 +303,45 @@ class KeyShortcutService : AccessibilityService() {
                 }
                 node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, args)
             }
+        }
+    }
+
+    /**
+     * Shows an arc sticky (tap-driven). Anchor preference: where the
+     * finger last was (arc/gesture triggers), else the floating icon if
+     * visible, else the edge strip, else the middle of the screen — the
+     * user's finger may not be on the screen at all when this fires.
+     */
+    private fun showArcSticky(arcId: Long, origin: PointF?) {
+        val controller = arcController ?: return
+        val metrics = resources.displayMetrics
+        val anchor = origin
+            ?: floatIconAnchor()
+            ?: arcStripAnchor(arcId)
+            ?: PointF(metrics.widthPixels / 2f, metrics.heightPixels / 2f)
+        controller.showTapMode(arcId, anchor.x, anchor.y)
+    }
+
+    private fun floatIconAnchor(): PointF? {
+        val icon = arcFloatIcon ?: return null
+        if (icon.visibility != View.VISIBLE) return null
+        val lp = icon.layoutParams as? WindowManager.LayoutParams ?: return null
+        return PointF(lp.x + lp.width / 2f, lp.y + lp.height / 2f)
+    }
+
+    private fun arcStripAnchor(arcId: Long): PointF? {
+        val config = lastArcArea ?: return null
+        if (arcStrips.isEmpty()) return null
+        val metrics = resources.displayMetrics
+        // Sit the arc's own start distance in from the strip's edge, like
+        // an edge drag would.
+        val inset = (arcController?.arcsById?.get(arcId)?.startDistanceDp ?: 0) *
+            metrics.density
+        val y = metrics.heightPixels * config.positionPercent / 100f
+        return if (config.rightEdge) {
+            PointF(metrics.widthPixels - inset, y)
+        } else {
+            PointF(inset, y)
         }
     }
 
@@ -756,7 +801,9 @@ class KeyShortcutService : AccessibilityService() {
             return
         }
         flashLabel(best.binding.label)
-        runAction(best.binding)
+        // A gesture ends with the finger somewhere: anchor any shown arc there.
+        val last = stroke.lastOrNull()
+        runAction(best.binding, last?.let { PointF(it.x, it.y) })
     }
 
     /** Trail rendering for an in-progress gesture. */

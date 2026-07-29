@@ -77,8 +77,7 @@ fun arcSlotText(prefix: String, slot: Int): AnnotatedString = buildAnnotatedStri
 data class ArcSlotDisplay(
     val label: String,
     val binding: KeyBindingEntity? = null,
-    val icon: String? = null,
-    val childArcName: String? = null
+    val icon: String? = null
 )
 
 /**
@@ -206,8 +205,9 @@ private fun ArcSlotCell(
             .background(Color(0xF7FFFFFF), CircleShape)
             .border(1.dp, Color(0x33000000), CircleShape)
     ) {
-        if (display.childArcName != null) {
-            // Containers get a second ring: "there's more behind this".
+        if (display.binding?.actionType == KeyActionType.SHOW_ARC) {
+            // Arc-opening shortcuts get a second ring: "there's more
+            // behind this".
             Box(
                 modifier = Modifier
                     .matchParentSize()
@@ -307,7 +307,7 @@ private fun ArcSlotIcon(
                 ArcSlotFallbackLabel(display.label)
             }
         }
-        labelFallback && display.label.isNotBlank() && display.childArcName == null ->
+        labelFallback && display.label.isNotBlank() ->
             ArcSlotFallbackLabel(display.label)
     }
 }
