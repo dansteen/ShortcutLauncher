@@ -92,9 +92,10 @@ data class GestureEntity(
 
 /**
  * A global (contextId == null) or per-context shortcut: one or more
- * actions (ordered rows in [BindingActionEntity]) plus at least one
- * trigger — a key combo (keyCode/metaMask), a library gesture
- * ([gestureId]), and/or arc slots. [icon] is an optional emoji or
+ * actions (ordered rows in [BindingActionEntity]) plus any number of
+ * triggers — a key combo (keyCode/metaMask), a library gesture
+ * ([gestureId]), and/or arc slots (none is fine: a shortcut can exist as
+ * a building block and be wired up later). [icon] is an optional emoji or
  * "file:<name>" image (see [ContextIcons]) shown wherever the shortcut
  * appears visually (arc pills, lists).
  */

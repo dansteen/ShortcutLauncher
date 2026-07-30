@@ -39,11 +39,13 @@ import kotlinx.coroutines.withContext
  *    icon's ring, moved outward. Outside it the hover tracks the finger's
  *    direction continuously; lifting fires the hovered item. The arc
  *    mirrors when the icon sits on the left half of the screen.
- *  - Tap ("show launch arc" action): the overlay is touchable and sticky —
- *    it stays until an item is tapped (firing it) or a tap lands outside
- *    the pills. Arcs nest through this: a slot holding a show-arc shortcut
- *    fires it like any other, and the new arc opens where the finger last
- *    was (the caller picks the anchor).
+ *  - Sticky ("show launch arc" action): the overlay is touchable and stays
+ *    up — the finger may not even be on the screen when it opens. Touches
+ *    behave exactly like an edge drag (touch down, slide, lift on a
+ *    selection to fire), which makes a plain tap on a pill fire it too;
+ *    ending a touch with nothing selected dismisses. Arcs nest through
+ *    this: a slot holding a show-arc shortcut fires it like any other, and
+ *    the new arc opens at this arc's own origin.
  */
 class ArcOverlayController(
     private val context: Context,
@@ -97,10 +99,10 @@ class ArcOverlayController(
     private val outerPx: Float get() = menuRadiusPx + pillRadiusPx
 
     /**
-     * Where the finger last was, screen coordinates — the anchor for an
-     * arc opened by a shortcut fired from this one (or from a gesture).
+     * The center of the current (or last shown) arc — every arc chained
+     * from one of this arc's shortcuts opens at the same origin.
      */
-    val lastPointer = PointF()
+    val origin: PointF get() = center
 
     /**
      * Float mode's activation rim ("the icon ring, moved outward"): a
@@ -156,7 +158,6 @@ class ArcOverlayController(
 
     fun dragMove(x: Float, y: Float) {
         val v = view ?: return
-        lastPointer.set(x, y)
         val dx = x - center.x
         val dy = y - center.y
         val dist = hypot(dx, dy)
@@ -203,10 +204,10 @@ class ArcOverlayController(
     }
 
     /**
-     * Shows the arc sticky (tap-driven) around the given anchor: it stays
-     * until an item is tapped or a tap lands away from the pills. The arc
-     * mirrors when the anchor sits on the left half of the screen, so
-     * pills always open toward screen center.
+     * Shows the arc sticky around the given anchor: it stays up until a
+     * touch fires a selection or ends away from the pills. The arc mirrors
+     * when the anchor sits on the left half of the screen, so pills always
+     * open toward screen center.
      */
     fun showTapMode(rootArcId: Long, cx: Float, cy: Float) {
         if (itemsByArc[rootArcId].isNullOrEmpty()) return
@@ -500,18 +501,25 @@ class ArcOverlayController(
         @SuppressLint("ClickableViewAccessibility")
         override fun onTouchEvent(event: MotionEvent): Boolean {
             if (!tapMode) return false
-            if (event.actionMasked != MotionEvent.ACTION_UP) return true
-            val x = event.x
-            val y = event.y
-            lastPointer.set(x, y)
-            val tapped = items().firstOrNull { item ->
-                pillCenter(item, point)
-                hypot(x - point.x, y - point.y) <= pillRadiusPx * 1.2f
+            // The sticky arc takes the same touches as an edge drag; a
+            // plain tap on a pill selects on the way down and fires on
+            // the way up, and lifting with nothing selected dismisses.
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    // Seed the rim state from where the finger lands, so a
+                    // touch beyond the pills can't select via the fast-flick
+                    // crossing rule; from here the stream is an edge drag.
+                    val dist = hypot(event.x - center.x, event.y - center.y)
+                    insideRim = dist < boundaryPx
+                    dragMove(event.x, event.y)
+                }
+                MotionEvent.ACTION_MOVE -> dragMove(event.x, event.y)
+                MotionEvent.ACTION_UP -> {
+                    dragMove(event.x, event.y)
+                    endDrag(fire = true)
+                }
+                MotionEvent.ACTION_CANCEL -> endDrag(fire = false)
             }
-            // Tapping an item fires it (a show-arc action then opens its
-            // arc right here); tapping anywhere else dismisses.
-            hide()
-            tapped?.binding?.let(fireBinding)
             return true
         }
     }

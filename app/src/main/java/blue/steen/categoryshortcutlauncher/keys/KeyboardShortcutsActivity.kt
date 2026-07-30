@@ -310,43 +310,64 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                             .padding(vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        // The trigger cell mirrors the editor's Triggers
-                        // section: key combo, gesture glyph, arc memberships.
+                        // Columns: the action list first (every shortcut has
+                        // at least one action), then a cell per trigger —
+                        // key combo, gesture, arc — each present only when
+                        // the shortcut has that trigger.
                         val inArcs = arcSlotViews.values.flatten()
                             .filter { view -> view.binding?.id == binding.id }
+                        val acts = actionsByBinding[binding.id].orEmpty()
                         Column(modifier = Modifier.weight(0.4f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                gestureStrokes[binding.gestureId]?.let {
-                                    GestureThumbnail(it, size = 26.dp)
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                }
-                                Text(
-                                    binding.keyCode?.let {
-                                        KeyShortcutRepository.comboLabel(it, binding.metaMask ?: 0)
-                                    } ?: when {
-                                        binding.gestureId != null -> "Gesture"
-                                        inArcs.isNotEmpty() -> "Arc"
-                                        else -> "No trigger"
-                                    },
+                            if (acts.isEmpty()) {
+                                ContextLabel(
+                                    binding.icon,
+                                    binding.label,
                                     style = MaterialTheme.typography.bodyLarge
                                 )
-                            }
-                            inArcs.forEach { item ->
-                                Text(
-                                    arcSlotText("◠ ${arcNames[item.arcId] ?: "Arc"}", item.slot),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
+                            } else {
+                                acts.forEachIndexed { index, action ->
+                                    val text = action.label.ifBlank {
+                                        ActionCatalog.titleFor(action.actionType)
+                                    }
+                                    if (index == 0) {
+                                        ContextLabel(
+                                            binding.icon,
+                                            text,
+                                            style = MaterialTheme.typography.bodyLarge
+                                        )
+                                    } else {
+                                        Text(
+                                            text,
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
                             }
                         }
-                        Row(modifier = Modifier.weight(0.5f)) {
-                            ContextLabel(
-                                binding.icon,
-                                binding.label,
-                                style = MaterialTheme.typography.bodyMedium.copy(
-                                    color = MaterialTheme.colorScheme.outline
-                                )
+                        binding.keyCode?.let { keyCode ->
+                            Text(
+                                KeyShortcutRepository.comboLabel(keyCode, binding.metaMask ?: 0),
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(0.25f).padding(start = 8.dp)
                             )
+                        }
+                        gestureStrokes[binding.gestureId]?.let { stroke ->
+                            Box(modifier = Modifier.weight(0.12f).padding(start = 8.dp)) {
+                                GestureThumbnail(stroke, size = 26.dp)
+                            }
+                        }
+                        if (inArcs.isNotEmpty()) {
+                            Column(modifier = Modifier.weight(0.3f).padding(start = 8.dp)) {
+                                inArcs.forEach { item ->
+                                    Text(
+                                        arcSlotText("◠ ${arcNames[item.arcId] ?: "Arc"}", item.slot),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
                         }
                         IconButton(onClick = { scope.launch { repo.deleteBinding(binding.id) } }) {
                             Icon(Icons.Filled.Close, contentDescription = "Delete binding")
@@ -584,8 +605,10 @@ class KeyboardShortcutsActivity : ComponentActivity() {
 
         val apps = rememberInstalledApps()
 
-        val canSave = (combo != null || gestureId != null || arcRefs.isNotEmpty()) &&
-            actions.isNotEmpty()
+        // At least one action; triggers are optional — a triggerless
+        // shortcut is a building block, wired into arcs (or given keys)
+        // later.
+        val canSave = actions.isNotEmpty()
 
         Column(modifier = Modifier.fillMaxSize().statusBarsPadding().padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {

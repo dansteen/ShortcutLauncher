@@ -31,11 +31,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
@@ -81,14 +81,14 @@ data class ArcSlotDisplay(
 )
 
 /**
- * The definable (west) half of an arc, laid out as an actual arc: the five
- * reachable slots — N, NW, W, SW, S — sit at their true compass angles
- * around a pivot on the right, mirroring the runtime menu. The east half is
- * intentionally omitted (unreachable when dragging in from the right edge;
- * the left edge mirrors these).
+ * All eight compass slots of an arc, laid out as the arc actually appears
+ * at runtime: pills at their true angles around the center, over the tinted
+ * activation wedges the runtime draws for occupied directions. Shown
+ * unmirrored (a right-edge / right-half opening); opening from the left
+ * mirrors the whole thing left-right.
  *
  * Drawn at the arc's real dimensions — [radiusDp] is the configured arc
- * size, and [startDistanceDp] places a line east of the pivot showing
+ * size, and [startDistanceDp] places a line east of the center showing
  * where the screen edge sits — so adjusting either shows the true result.
  * Shrinks uniformly only when the dialog is narrower than the real size.
  */
@@ -100,12 +100,13 @@ fun ArcSlotCompass(
     radiusDp: Int = 150,
     startDistanceDp: Int = 0
 ) {
-    val order = intArrayOf(0, 7, 6, 5, 4) // N, NW, W, SW, S
     BoxWithConstraints(modifier = modifier) {
         // Runtime pill diameter (2 × 38dp), so the preview is the real thing.
         val cellBase = 76.dp
         val margin = 4.dp
-        val naturalWidth = radiusDp.dp + cellBase + margin * 2 + startDistanceDp.dp
+        val westExtent = radiusDp.dp + cellBase / 2 + margin
+        val eastExtent = maxOf(radiusDp.dp + cellBase / 2, startDistanceDp.dp) + margin
+        val naturalWidth = westExtent + eastExtent
         val naturalHeight = radiusDp.dp * 2 + cellBase + margin * 2
         val scale = if (maxWidth < naturalWidth) maxWidth / naturalWidth else 1f
         val widthDp = naturalWidth * scale
@@ -113,40 +114,66 @@ fun ArcSlotCompass(
         val cell = cellBase * scale
         val radius = radiusDp.dp * scale
         val startDistance = startDistanceDp.dp * scale
-        val pivotX = margin * scale + cell / 2 + radius
+        val pivotX = westExtent * scale
         val pivotY = heightDp / 2
         val iconSize = 30.dp * scale
-        val arcColor = MaterialTheme.colorScheme.outlineVariant
+        val edgeColor = MaterialTheme.colorScheme.outlineVariant
         val density = LocalDensity.current
 
         Box(modifier = Modifier.width(widthDp).height(heightDp)) {
             Canvas(modifier = Modifier.matchParentSize()) {
-                val r = with(density) { radius.toPx() }
                 val cx = with(density) { pivotX.toPx() }
                 val cy = with(density) { pivotY.toPx() }
-                // West semicircle: S (down, 90°) sweeping 180° through W to N.
-                drawArc(
-                    color = arcColor,
-                    startAngle = 90f,
-                    sweepAngle = 180f,
-                    useCenter = false,
-                    topLeft = Offset(cx - r, cy - r),
-                    size = Size(r * 2, r * 2),
-                    style = Stroke(width = with(density) { 2.dp.toPx() })
+                // The runtime's activation area, verbatim: a tinted 45°
+                // wedge from the dead zone to the pills' inner edge for
+                // each occupied direction, dividers between neighbors,
+                // and the center dot (ArcOverlayController.ArcView).
+                val inner = with(density) { (22.dp * scale).toPx() }
+                val outer = with(density) { ((radiusDp - 38).dp * scale).toPx() }
+                if (outer > inner) {
+                    val outerRect = Rect(cx - outer, cy - outer, cx + outer, cy + outer)
+                    val innerRect = Rect(cx - inner, cy - inner, cx + inner, cy + inner)
+                    val edges = HashSet<Int>()
+                    slots.keys.filter { it in 0..7 }.forEach { slot ->
+                        val startAngle = slot * 45f - 112.5f
+                        val wedge = Path().apply {
+                            arcTo(outerRect, startAngle, 45f, forceMoveTo = true)
+                            arcTo(innerRect, startAngle + 45f, -45f, forceMoveTo = false)
+                            close()
+                        }
+                        drawPath(wedge, Color(0x306750A4))
+                        edges.add(slot * 45 - 113)
+                        edges.add(slot * 45 - 68)
+                    }
+                    edges.forEach { edge ->
+                        val radians = Math.toRadians(edge + 0.5)
+                        val cos = Math.cos(radians).toFloat()
+                        val sin = Math.sin(radians).toFloat()
+                        drawLine(
+                            color = Color(0x906750A4),
+                            start = Offset(cx + inner * cos, cy + inner * sin),
+                            end = Offset(cx + outer * cos, cy + outer * sin),
+                            strokeWidth = with(density) { (1.5.dp * scale).toPx() }
+                        )
+                    }
+                }
+                drawCircle(
+                    Color(0x906750A4),
+                    radius = with(density) { (7.dp * scale).toPx() },
+                    center = Offset(cx, cy)
                 )
-                drawCircle(arcColor, radius = with(density) { 5.dp.toPx() }, center = Offset(cx, cy))
                 if (startDistanceDp > 0) {
                     // Where the screen edge sits relative to the center.
                     val ex = cx + with(density) { startDistance.toPx() }
                     drawLine(
-                        color = arcColor,
+                        color = edgeColor,
                         start = Offset(ex, 0f),
                         end = Offset(ex, size.height),
                         strokeWidth = with(density) { 3.dp.toPx() }
                     )
                 }
             }
-            order.forEach { slot ->
+            (0..7).forEach { slot ->
                 val dx = ArcOverlayController.SLOT_DX[slot]
                 val dy = ArcOverlayController.SLOT_DY[slot]
                 Box(

@@ -118,9 +118,9 @@ class KeyShortcutService : AccessibilityService() {
             }
         }
         val controller = ArcOverlayController(this, scope) { binding ->
-            // Fired from an arc interaction: the finger's last position
-            // anchors any arc this shortcut opens.
-            val at = arcController?.lastPointer
+            // Fired from an arc interaction: any arc this shortcut opens
+            // shows at the same origin as the arc it was fired from.
+            val at = arcController?.origin
             runAction(binding, at?.let { PointF(it.x, it.y) })
         }
         arcController = controller
@@ -316,10 +316,11 @@ class KeyShortcutService : AccessibilityService() {
     }
 
     /**
-     * Shows an arc sticky (tap-driven). Anchor preference: where the
-     * finger last was (arc/gesture triggers), else the floating icon if
-     * visible, else the edge strip, else the middle of the screen — the
-     * user's finger may not be on the screen at all when this fires.
+     * Shows an arc sticky (touch-driven, stays up). Anchor preference: the
+     * origin of the interaction that fired it (a chaining arc's own center,
+     * a gesture's stroke end), else the floating icon if visible, else the
+     * edge strip, else the middle of the screen — the user's finger may not
+     * be on the screen at all when this fires.
      */
     private fun showArcSticky(arcId: Long, origin: PointF?) {
         val controller = arcController ?: return
