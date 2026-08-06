@@ -189,7 +189,11 @@ fun HomeScreen(viewModel: HomeViewModel, menuActions: HomeMenuActions) {
                 .pointerInput(doubleTapHide) {
                     detectTapGestures(
                         onDoubleTap = {
-                            if (doubleTapHide && !chromeHidden) chromeHidden = true
+                            chromeHidden = when {
+                                chromeHidden -> false
+                                doubleTapHide -> true
+                                else -> chromeHidden
+                            }
                         },
                         onTap = {
                             if (chromeHidden) chromeHidden = false
@@ -503,10 +507,12 @@ private fun RegionIconCell(
                 }
             }
             if (regionUi.items.any { it.isNew }) {
+                // Inset past the cell's circular clip (a corner dot would
+                // be sliced off now that the glyph fills the cell).
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(4.dp)
+                        .padding((railDp * 3 / 20).dp)
                         .size(8.dp)
                         .background(MaterialTheme.colorScheme.primary, CircleShape)
                 )
