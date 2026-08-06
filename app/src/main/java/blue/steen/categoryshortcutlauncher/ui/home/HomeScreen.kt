@@ -1090,10 +1090,7 @@ private fun WallpaperRotationDialog(
                 }
                 TextButton(
                     enabled = url.isNotBlank(),
-                    onClick = {
-                        viewModel.saveWallpaperRotation(current())
-                        viewModel.rotateWallpaperNow()
-                    }
+                    onClick = { viewModel.saveAndRotateWallpaper(current()) }
                 ) { Text("Rotate now") }
             }
         },

@@ -102,39 +102,49 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
      * Persists the rotation config, resolving a changed link to its board
      * (a pin link resolves to the board it was saved to).
      */
-    fun saveWallpaperRotation(config: LauncherRepository.WallpaperRotationConfig) {
-        viewModelScope.launch {
-            var resolved = config
-            val previous = repo.wallpaperRotation.value
-            if (config.boardUrl.isNotBlank() && config.boardUrl != previous.boardUrl) {
-                val path = withContext(Dispatchers.IO) {
-                    runCatching { WallpaperRotation.resolveBoardPath(config.boardUrl) }
-                        .getOrNull()
-                }
-                if (path == null) {
-                    resolved = config.copy(boardPath = "")
-                    _events.emit("Couldn't find a Pinterest board at that link")
-                } else {
-                    resolved = config.copy(boardPath = path)
-                    _events.emit("Board set: $path")
-                }
+    private suspend fun persistWallpaperRotation(
+        config: LauncherRepository.WallpaperRotationConfig
+    ) {
+        var resolved = config
+        val previous = repo.wallpaperRotation.value
+        if (config.boardUrl.isNotBlank() && config.boardUrl != previous.boardUrl) {
+            val path = withContext(Dispatchers.IO) {
+                runCatching { WallpaperRotation.resolveBoardPath(config.boardUrl) }
+                    .getOrNull()
             }
-            repo.setWallpaperRotation(resolved)
+            if (path == null) {
+                resolved = config.copy(boardPath = "")
+                _events.emit("Couldn't find a Pinterest board at that link")
+            } else {
+                resolved = config.copy(boardPath = path)
+                _events.emit("Board set: $path")
+            }
         }
+        repo.setWallpaperRotation(resolved)
     }
 
-    fun rotateWallpaperNow() {
-        viewModelScope.launch {
-            _events.emit("Fetching a wallpaper from Pinterest…")
-            val result = withContext(Dispatchers.IO) {
-                runCatching { WallpaperRotation.rotate(getApplication()) }
-            }
-            _events.emit(
-                result.fold(
-                    { "Wallpaper updated" },
-                    { "Wallpaper rotation failed — ${it.message}" }
-                )
+    private suspend fun rotateWallpaper() {
+        _events.emit("Fetching a wallpaper from Pinterest…")
+        val result = withContext(Dispatchers.IO) {
+            runCatching { WallpaperRotation.rotate(getApplication()) }
+        }
+        _events.emit(
+            result.fold(
+                { "Wallpaper updated" },
+                { "Wallpaper rotation failed — ${it.message}" }
             )
+        )
+    }
+
+    fun saveWallpaperRotation(config: LauncherRepository.WallpaperRotationConfig) {
+        viewModelScope.launch { persistWallpaperRotation(config) }
+    }
+
+    /** Rotate now: the link must be saved (and resolved) before rotating. */
+    fun saveAndRotateWallpaper(config: LauncherRepository.WallpaperRotationConfig) {
+        viewModelScope.launch {
+            persistWallpaperRotation(config)
+            rotateWallpaper()
         }
     }
 
