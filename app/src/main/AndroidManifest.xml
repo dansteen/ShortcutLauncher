@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
     android:installLocation="internalOnly">
 
     <!-- Used only to look up an app's Play Store category when it is first seen. -->
@@ -8,6 +9,13 @@
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
     <!-- Haptic tick when a launch-arc pill is highlighted. -->
     <uses-permission android:name="android.permission.VIBRATE"/>
+    <!-- Never grantable by the user — held only when granted via
+         `adb shell pm grant` (dev devices). One UI gates the Wallpaper
+         and style screen behind it; without the grant the app falls back
+         to the public wallpaper-settings entry. -->
+    <uses-permission
+        android:name="android.permission.WRITE_SECURE_SETTINGS"
+        tools:ignore="ProtectedPermissions"/>
 
     <!-- Package visibility (Android 11+): required to list other apps' launcher
          activities and ACTION_CREATE_SHORTCUT activities when not currently the

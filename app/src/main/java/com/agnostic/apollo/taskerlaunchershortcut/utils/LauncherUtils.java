@@ -56,13 +56,23 @@ public class LauncherUtils {
         if (context == null)
             return;
         try {
+            // Samsung's Wallpaper and style, directly. Guarded by
+            // WRITE_SECURE_SETTINGS on One UI, so this usually throws...
             Intent samsung = new Intent(Intent.ACTION_MAIN).setClassName(
                     "com.samsung.android.app.dressroom",
                     "com.samsung.android.app.dressroom.presentation.settings.WallpaperSettingActivity");
             context.startActivity(samsung);
             return;
         } catch (Exception ignored) {
-            // Not a Samsung device (or the picker moved): fall through.
+            // ...fall through.
+        }
+        try {
+            // ...but the Settings app's public wallpaper entry forwards to
+            // the same hub with Settings' own permissions.
+            context.startActivity(new Intent("android.settings.WALLPAPER_SETTINGS"));
+            return;
+        } catch (Exception ignored) {
+            // Fall through to the plain chooser.
         }
         context.startActivity(Intent.createChooser(
                 new Intent(Intent.ACTION_SET_WALLPAPER), "Set wallpaper"));
