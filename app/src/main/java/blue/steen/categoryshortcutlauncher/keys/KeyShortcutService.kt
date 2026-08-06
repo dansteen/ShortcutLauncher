@@ -624,6 +624,7 @@ class KeyShortcutService : AccessibilityService() {
     private fun applyArcArea(config: KeyShortcutRepository.ArcAreaConfig) {
         lastArcArea = config
         arcController?.vibrateOnSelection = config.vibrate
+        arcController?.vibrationIntensityPercent = config.vibrateIntensityPercent
         val windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         arcStrips.forEach { runCatching { windowManager.removeView(it) } }
         arcStrips.clear()

@@ -223,6 +223,8 @@ class KeyShortcutRepository private constructor(context: Context) {
         val rootArcId: Long?,
         /** Short haptic tick whenever the highlighted pill changes. */
         val vibrate: Boolean,
+        /** Tick strength, percent of the vibrator's full amplitude. */
+        val vibrateIntensityPercent: Int,
         /** Remove the edge strips while a physical keyboard is connected. */
         val edgesHideWithKeyboard: Boolean,
         /** A draggable-from floating button as an alternative to the edges. */
@@ -248,6 +250,7 @@ class KeyShortcutRepository private constructor(context: Context) {
         thicknessDp = prefs.getInt(PREF_ARC_THICKNESS, 10),
         rootArcId = prefs.getLong(PREF_ARC_ROOT, -1L).takeIf { it >= 0 },
         vibrate = prefs.getBoolean(PREF_ARC_VIBRATE, true),
+        vibrateIntensityPercent = prefs.getInt(PREF_ARC_VIBRATE_INTENSITY, 50),
         edgesHideWithKeyboard = prefs.getBoolean(PREF_ARC_EDGES_HIDE_KB, false),
         floatingIcon = prefs.getBoolean(PREF_ARC_FLOAT, false),
         floatHideWithKeyboard = prefs.getBoolean(PREF_ARC_FLOAT_HIDE_KB, false),
@@ -266,6 +269,7 @@ class KeyShortcutRepository private constructor(context: Context) {
             .putInt(PREF_ARC_THICKNESS, config.thicknessDp)
             .putLong(PREF_ARC_ROOT, config.rootArcId ?: -1L)
             .putBoolean(PREF_ARC_VIBRATE, config.vibrate)
+            .putInt(PREF_ARC_VIBRATE_INTENSITY, config.vibrateIntensityPercent)
             .putBoolean(PREF_ARC_EDGES_HIDE_KB, config.edgesHideWithKeyboard)
             .putBoolean(PREF_ARC_FLOAT, config.floatingIcon)
             .putBoolean(PREF_ARC_FLOAT_HIDE_KB, config.floatHideWithKeyboard)
@@ -435,6 +439,7 @@ class KeyShortcutRepository private constructor(context: Context) {
         private const val PREF_ARC_RADIUS = "arc_area_radius"
         private const val PREF_ARC_START_DISTANCE = "arc_area_start_distance"
         private const val PREF_ARC_VIBRATE = "arc_vibrate"
+        private const val PREF_ARC_VIBRATE_INTENSITY = "arc_vibrate_intensity"
         private const val PREF_ARC_FLOAT = "arc_float_icon"
         private const val PREF_ARC_FLOAT_X = "arc_float_x"
         private const val PREF_ARC_FLOAT_Y = "arc_float_y"

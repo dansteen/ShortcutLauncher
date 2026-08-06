@@ -325,6 +325,16 @@ class ArcActivity : ComponentActivity() {
                             onCheckedChange = { update(config.copy(vibrate = it)) }
                         )
                     }
+                    if (config.vibrate) {
+                        SliderGrid(
+                            specs = listOf(
+                                SliderSpec(
+                                    "Vibration intensity — ${config.vibrateIntensityPercent}%",
+                                    config.vibrateIntensityPercent.toFloat(), 10f..100f
+                                ) { update(config.copy(vibrateIntensityPercent = it.toInt())) }
+                            )
+                        )
+                    }
 
                     HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
 

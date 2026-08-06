@@ -10,6 +10,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.draganddrop.dragAndDropSource
 import androidx.compose.foundation.draganddrop.dragAndDropTarget
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
@@ -21,21 +22,24 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
@@ -47,6 +51,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -68,27 +73,25 @@ import androidx.compose.ui.draganddrop.DragAndDropTarget
 import androidx.compose.ui.draganddrop.DragAndDropTransferData
 import androidx.compose.ui.draganddrop.mimeTypes
 import androidx.compose.ui.draganddrop.toAndroidDragEvent
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.layout.boundsInParent
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -114,9 +117,8 @@ data class HomeMenuActions(
 )
 
 private const val CLIP_ITEM = "launcher-item"
-private const val CLIP_REGION = "launcher-region"
 
-/** Emoji choices for a region's collapsed-header icon. */
+/** Emoji choices for a region's strip icon. */
 private val regionIconChoices = listOf(
     "🎮", "🎵", "🎬", "🛠️", "⚙️", "💬", "🛒", "💼",
     "🌐", "⭐", "❤️", "🏠", "📚", "✈️", "🚗", "💰",
@@ -125,21 +127,33 @@ private val regionIconChoices = listOf(
 
 @Composable
 fun LauncherTheme(content: @Composable () -> Unit) {
-    // Light translucent cards over the wallpaper.
+    // Light translucent chrome over the wallpaper.
     MaterialTheme(colorScheme = lightColorScheme(), content = content)
 }
 
+/**
+ * The homescreen: a strip of section tabs on one edge (configurable), the
+ * selected section's icons filling the remaining area directly over the
+ * wallpaper, and the search bar at the bottom.
+ */
 @Composable
 fun HomeScreen(viewModel: HomeViewModel, menuActions: HomeMenuActions) {
     LauncherTheme {
-        // Transparent root: the system wallpaper shows through between cards.
         val firstIconFocus = remember { FocusRequester() }
-        Box(modifier = Modifier.fillMaxSize()) {
-            Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
-                RegionList(viewModel, firstIconFocus, modifier = Modifier.weight(1f))
-                // Search lives at the bottom — thumb reach on a phone.
-                SearchBar(viewModel, menuActions, firstIconFocus)
+        val edge by viewModel.stripEdge.collectAsState()
+        Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
+            if (edge == "top") RegionStrip(viewModel, horizontal = true)
+            Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                if (edge == "left") RegionStrip(viewModel, horizontal = false)
+                IconArea(
+                    viewModel = viewModel,
+                    firstIconFocus = firstIconFocus,
+                    modifier = Modifier.weight(1f).fillMaxHeight()
+                )
+                if (edge == "right") RegionStrip(viewModel, horizontal = false)
             }
+            if (edge == "bottom") RegionStrip(viewModel, horizontal = true)
+            SearchBar(viewModel, menuActions, firstIconFocus)
         }
     }
 }
@@ -151,6 +165,302 @@ private fun cardColor(): Color = MaterialTheme.colorScheme.surface.copy(alpha = 
 private fun cardBorder(): BorderStroke =
     BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
 
+/** The region actually shown in the icon area: the selection, else the first. */
+private fun effectiveRegion(
+    regions: List<HomeViewModel.RegionUi>,
+    selectedId: Long?
+): HomeViewModel.RegionUi? =
+    regions.firstOrNull { it.region.id == selectedId } ?: regions.firstOrNull()
+
+/**
+ * The section tabs: every populated region as an icon + title chip. Tapping
+ * selects; long-pressing opens the region's menu (rename, icon, reorder,
+ * delete); dropping a dragged app on a chip moves it into that region.
+ */
+@Composable
+private fun RegionStrip(viewModel: HomeViewModel, horizontal: Boolean) {
+    val regions by viewModel.regions.collectAsState()
+    val selectedId by viewModel.selectedRegion.collectAsState()
+    val shown = effectiveRegion(regions, selectedId)?.region?.id
+
+    if (horizontal) {
+        LazyRow(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            items(regions, key = { it.region.id }) { regionUi ->
+                RegionChip(regionUi, regionUi.region.id == shown, viewModel, horizontal)
+            }
+        }
+    } else {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxHeight()
+                .widthIn(max = 88.dp)
+                .padding(horizontal = 2.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            items(regions, key = { it.region.id }) { regionUi ->
+                RegionChip(regionUi, regionUi.region.id == shown, viewModel, horizontal)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun RegionChip(
+    regionUi: HomeViewModel.RegionUi,
+    selected: Boolean,
+    viewModel: HomeViewModel,
+    horizontal: Boolean
+) {
+    val region = regionUi.region
+    var menu by remember { mutableStateOf(false) }
+    var renameDialog by remember { mutableStateOf(false) }
+    var iconDialog by remember { mutableStateOf(false) }
+    var dropHighlight by remember { mutableStateOf(false) }
+    val currentRegionId by rememberUpdatedState(region.id)
+
+    val dropTarget = remember(region.id) {
+        object : DragAndDropTarget {
+            override fun onEntered(event: DragAndDropEvent) {
+                dropHighlight = true
+            }
+
+            override fun onExited(event: DragAndDropEvent) {
+                dropHighlight = false
+            }
+
+            override fun onEnded(event: DragAndDropEvent) {
+                dropHighlight = false
+            }
+
+            override fun onDrop(event: DragAndDropEvent): Boolean {
+                dropHighlight = false
+                val clip = event.toAndroidDragEvent().clipData ?: return false
+                if (clip.itemCount == 0 ||
+                    clip.description.label?.toString() != CLIP_ITEM
+                ) {
+                    return false
+                }
+                val id = clip.getItemAt(0).text?.toString()?.toLongOrNull() ?: return false
+                viewModel.moveItemById(id, currentRegionId)
+                return true
+            }
+        }
+    }
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = when {
+            dropHighlight -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.95f)
+            selected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
+            else -> cardColor()
+        },
+        border = if (dropHighlight) {
+            BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
+        } else {
+            cardBorder()
+        },
+        modifier = Modifier
+            .then(if (horizontal) Modifier else Modifier.fillMaxWidth())
+            .dragAndDropTarget(
+                shouldStartDragAndDrop = { event ->
+                    event.mimeTypes().contains(ClipDescription.MIMETYPE_TEXT_PLAIN)
+                },
+                target = dropTarget
+            )
+    ) {
+        Box {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier
+                    .combinedClickable(
+                        onClick = { viewModel.selectRegion(region.id) },
+                        onLongClick = { menu = true }
+                    )
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                    .then(if (horizontal) Modifier.widthIn(min = 56.dp) else Modifier.fillMaxWidth())
+            ) {
+                Box {
+                    RegionIconGlyph(region.icon, imageSize = 26.dp, fontSize = 20.sp)
+                    if (region.icon == null) {
+                        // No icon set: a lettered dot keeps the strip scannable.
+                        Box(
+                            modifier = Modifier
+                                .size(26.dp)
+                                .background(
+                                    MaterialTheme.colorScheme.secondaryContainer,
+                                    CircleShape
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                region.label.take(1).uppercase(),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                        }
+                    }
+                    if (regionUi.items.any { it.isNew }) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .size(8.dp)
+                                .background(MaterialTheme.colorScheme.primary, CircleShape)
+                        )
+                    }
+                }
+                Text(
+                    region.label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (region.kind == RegionKind.HIDDEN) {
+                        MaterialTheme.colorScheme.outline
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(top = 2.dp)
+                )
+            }
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                if (viewModel.canRename(region)) {
+                    DropdownMenuItem(
+                        text = { Text("Rename") },
+                        onClick = { menu = false; renameDialog = true }
+                    )
+                }
+                DropdownMenuItem(
+                    text = { Text("Edit icon") },
+                    onClick = { menu = false; iconDialog = true }
+                )
+                if (region.kind != RegionKind.HIDDEN) {
+                    DropdownMenuItem(
+                        text = { Text(if (horizontal) "Move left" else "Move up") },
+                        onClick = { menu = false; viewModel.shiftRegion(region, up = true) }
+                    )
+                    DropdownMenuItem(
+                        text = { Text(if (horizontal) "Move right" else "Move down") },
+                        onClick = { menu = false; viewModel.shiftRegion(region, up = false) }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Delete region") },
+                        onClick = { menu = false; viewModel.deleteRegion(region) }
+                    )
+                }
+            }
+        }
+    }
+
+    if (renameDialog) {
+        TextInputDialog(
+            title = "Rename region",
+            confirmLabel = "Rename",
+            initialValue = region.label,
+            onDismiss = { renameDialog = false },
+            onConfirm = { name ->
+                renameDialog = false
+                if (name.isNotBlank()) viewModel.renameRegion(region, name.trim())
+            }
+        )
+    }
+
+    if (iconDialog) {
+        RegionIconDialog(
+            current = region.icon,
+            onPick = { picked ->
+                iconDialog = false
+                viewModel.setRegionIcon(region, picked)
+            },
+            onCancel = { iconDialog = false }
+        )
+    }
+}
+
+/**
+ * The selected section's icons (or the search results), directly over the
+ * wallpaper — no card behind them. Dropping a dragged icon back here opens
+ * its menu.
+ */
+@Composable
+private fun IconArea(
+    viewModel: HomeViewModel,
+    firstIconFocus: FocusRequester,
+    modifier: Modifier = Modifier
+) {
+    val regions by viewModel.regions.collectAsState()
+    val selectedId by viewModel.selectedRegion.collectAsState()
+    val results by viewModel.searchResults.collectAsState()
+    val query by viewModel.query.collectAsState()
+    val searching = query.isNotBlank()
+    var menuItem by remember { mutableStateOf<ItemEntity?>(null) }
+    val itemsById = remember(regions) {
+        regions.flatMap { it.items }.associateBy { it.id }
+    }
+
+    val shown = effectiveRegion(regions, selectedId)
+    val items = if (searching) results else shown?.items.orEmpty()
+
+    val areaTarget = remember {
+        object : DragAndDropTarget {
+            override fun onDrop(event: DragAndDropEvent): Boolean {
+                val clip = event.toAndroidDragEvent().clipData ?: return false
+                if (clip.itemCount == 0 ||
+                    clip.description.label?.toString() != CLIP_ITEM
+                ) {
+                    return false
+                }
+                val id = clip.getItemAt(0).text?.toString()?.toLongOrNull() ?: return false
+                // Released where it started: show the item's menu.
+                itemsById[id]?.let { menuItem = it }
+                return true
+            }
+        }
+    }
+
+    BoxWithConstraints(
+        modifier = modifier.dragAndDropTarget(
+            shouldStartDragAndDrop = { event ->
+                event.mimeTypes().contains(ClipDescription.MIMETYPE_TEXT_PLAIN)
+            },
+            target = areaTarget
+        )
+    ) {
+        val areaWidth = maxWidth
+        val scrollState = rememberScrollState()
+        // A fresh section or query always starts at the top — a stale
+        // offset from taller content would leave the results parked
+        // above the viewport (the "se"→"set" vanishing-results bug).
+        LaunchedEffect(shown?.region?.id, query) { scrollState.scrollTo(0) }
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(scrollState)
+                .padding(horizontal = 6.dp, vertical = 4.dp)
+        ) {
+            IconGrid(
+                items = items,
+                areaWidth = areaWidth,
+                viewModel = viewModel,
+                menuItemId = menuItem?.id,
+                onCloseMenu = { menuItem = null },
+                firstItemFocus = firstIconFocus
+            )
+            if (searching && items.isEmpty()) {
+                Text(
+                    "No apps match",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Color.White,
+                    modifier = Modifier.padding(16.dp)
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun SearchBar(
     viewModel: HomeViewModel,
@@ -158,8 +468,10 @@ private fun SearchBar(
     firstIconFocus: FocusRequester
 ) {
     val query by viewModel.query.collectAsState()
+    val stripEdge by viewModel.stripEdge.collectAsState()
     var menuOpen by remember { mutableStateOf(false) }
     var newRegionDialog by remember { mutableStateOf(false) }
+    var stripDialog by remember { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
     val focusTick by viewModel.searchFocusRequests.collectAsState()
 
@@ -251,6 +563,10 @@ private fun SearchBar(
                         onClick = { menuOpen = false; newRegionDialog = true }
                     )
                     DropdownMenuItem(
+                        text = { Text("Section strip position") },
+                        onClick = { menuOpen = false; stripDialog = true }
+                    )
+                    DropdownMenuItem(
                         text = { Text("Set wallpaper") },
                         onClick = { menuOpen = false; menuActions.onSetWallpaper() }
                     )
@@ -278,93 +594,50 @@ private fun SearchBar(
             }
         )
     }
-}
 
-/**
- * The accordion of regions: every populated region is always on screen as a
- * compact header row; tapping one expands its icon grid into the remaining
- * space (collapsing any other), where it scrolls internally if it must.
- * Searching instead expands every region that has a match, in one
- * scrollable column, so results are always visible.
- */
-@Composable
-private fun RegionList(
-    viewModel: HomeViewModel,
-    firstIconFocus: FocusRequester,
-    modifier: Modifier = Modifier
-) {
-    val regions by viewModel.regions.collectAsState()
-    val expandedId by viewModel.expandedRegion.collectAsState()
-    val query by viewModel.query.collectAsState()
-    val searching = query.isNotBlank()
-    var menuItem by remember { mutableStateOf<ItemEntity?>(null) }
-    var draggedRegion by remember { mutableStateOf<Long?>(null) }
-    val itemsById = remember(regions) { regions.flatMap { it.items }.associateBy { it.id } }
-
-    val focusRegionId = if (searching) {
-        regions.firstOrNull { it.items.isNotEmpty() }?.region?.id
-    } else {
-        expandedId
-    }
-
-    // The column scrolls only as a safety net — when every header fits (the
-    // design goal) there is nothing to scroll. The expanded region's grid is
-    // capped to roughly half the list height and scrolls internally, so
-    // expanding never pushes the other regions far off screen (and never
-    // collapses to zero when the headers already fill it).
-    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
-        val gridMaxHeight = maxHeight * 0.55f
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 4.dp)
-        ) {
-        regions.forEach { regionUi ->
-            val expanded = searching || regionUi.region.id == expandedId
-            Box(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
-                RegionSection(
-                    regionUi = regionUi,
-                    expanded = expanded,
-                    // While searching the outer column scrolls the results;
-                    // an uncapped grid inside it must not scroll itself.
-                    gridMaxHeight = if (searching) null else gridMaxHeight,
-                    viewModel = viewModel,
-                    onToggle = { viewModel.toggleRegion(regionUi.region.id) },
-                    onItemLongPress = { menuItem = it },
-                    onItemDropped = { itemId ->
-                        itemsById[itemId]?.let { dropped ->
-                            if (dropped.regionId == regionUi.region.id) {
-                                // Released where it started: show its menu.
-                                menuItem = dropped
-                            } else {
-                                viewModel.moveItem(dropped, regionUi.region.id)
-                            }
+    if (stripDialog) {
+        AlertDialog(
+            onDismissRequest = { stripDialog = false },
+            title = { Text("Section strip position") },
+            text = {
+                Column {
+                    listOf(
+                        "left" to "Left",
+                        "right" to "Right",
+                        "top" to "Top",
+                        "bottom" to "Bottom"
+                    ).forEach { (value, label) ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    viewModel.setStripEdge(value)
+                                    stripDialog = false
+                                }
+                                .padding(vertical = 4.dp)
+                        ) {
+                            RadioButton(
+                                selected = stripEdge == value,
+                                onClick = {
+                                    viewModel.setStripEdge(value)
+                                    stripDialog = false
+                                }
+                            )
+                            Text(label, style = MaterialTheme.typography.bodyLarge)
                         }
-                    },
-                    onRegionDropped = { draggedId ->
-                        if (draggedId != regionUi.region.id) {
-                            viewModel.moveRegionBefore(draggedId, regionUi.region.id)
-                        }
-                    },
-                    onRegionDragStart = { draggedRegion = it },
-                    onDragEnded = { draggedRegion = null },
-                    dimmed = regionUi.region.id == draggedRegion,
-                    menuItemId = menuItem?.id,
-                    onCloseMenu = { menuItem = null },
-                    firstItemFocus = if (regionUi.region.id == focusRegionId) {
-                        firstIconFocus
-                    } else {
-                        null
                     }
-                )
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { stripDialog = false }) { Text("Close") }
             }
-        }
-        }
+        )
     }
 }
 
-/** Icon size shrinks as the region grows, but never below a comfortably tappable floor. */
+/** Icon size shrinks as the section grows, but never below a comfortably tappable floor. */
 private fun iconSizeFor(count: Int): Dp = when {
     count <= 6 -> 84.dp
     count <= 12 -> 72.dp
@@ -391,263 +664,6 @@ private fun RegionIconGlyph(icon: String?, imageSize: Dp, fontSize: TextUnit) {
         }
     } else if (icon != null) {
         Text(icon, fontSize = fontSize)
-    }
-}
-
-@OptIn(ExperimentalFoundationApi::class)
-@Suppress("DEPRECATION")
-@Composable
-private fun RegionSection(
-    regionUi: HomeViewModel.RegionUi,
-    expanded: Boolean,
-    gridMaxHeight: Dp?,
-    viewModel: HomeViewModel,
-    onToggle: () -> Unit,
-    onItemLongPress: (ItemEntity) -> Unit,
-    onItemDropped: (Long) -> Unit,
-    onRegionDropped: (Long) -> Unit,
-    onRegionDragStart: (Long) -> Unit,
-    onDragEnded: () -> Unit,
-    dimmed: Boolean,
-    menuItemId: Long?,
-    onCloseMenu: () -> Unit,
-    firstItemFocus: FocusRequester?
-) {
-    val region = regionUi.region
-    var headerMenu by remember { mutableStateOf(false) }
-    var renameDialog by remember { mutableStateOf(false) }
-    var iconDialog by remember { mutableStateOf(false) }
-    var dropHighlight by remember { mutableStateOf(false) }
-    // Region drags only start from the header strip; the whole card is the
-    // drag source so the shadow keeps the region's full shape.
-    var headerBottomPx by remember { mutableStateOf(Float.MAX_VALUE) }
-    // Same recycled-composition hazard as AppCell: the gesture block must
-    // read the region id through state, never capture it directly.
-    val currentRegionId by rememberUpdatedState(region.id)
-
-    val currentOnDropped by rememberUpdatedState(onItemDropped)
-    val currentOnRegionDropped by rememberUpdatedState(onRegionDropped)
-    val currentOnRegionDragStart by rememberUpdatedState(onRegionDragStart)
-    val currentOnDragEnded by rememberUpdatedState(onDragEnded)
-
-    val dropTarget = remember(region.id) {
-        object : DragAndDropTarget {
-            override fun onEntered(event: DragAndDropEvent) {
-                dropHighlight = true
-            }
-
-            override fun onExited(event: DragAndDropEvent) {
-                dropHighlight = false
-            }
-
-            override fun onEnded(event: DragAndDropEvent) {
-                dropHighlight = false
-                currentOnDragEnded()
-            }
-
-            override fun onDrop(event: DragAndDropEvent): Boolean {
-                dropHighlight = false
-                val clip = event.toAndroidDragEvent().clipData ?: return false
-                if (clip.itemCount == 0) return false
-                val id = clip.getItemAt(0).text?.toString()?.toLongOrNull() ?: return false
-                return when (clip.description.label?.toString()) {
-                    CLIP_ITEM -> {
-                        currentOnDropped(id)
-                        true
-                    }
-                    CLIP_REGION -> {
-                        currentOnRegionDropped(id)
-                        true
-                    }
-                    else -> false
-                }
-            }
-        }
-    }
-
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = if (dropHighlight)
-            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f)
-        else
-            cardColor(),
-        border = if (dropHighlight)
-            BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
-        else
-            cardBorder(),
-        modifier = Modifier
-            .fillMaxWidth()
-            .then(if (dimmed) Modifier.alpha(0.35f) else Modifier)
-            .dragAndDropTarget(
-                shouldStartDragAndDrop = { event ->
-                    event.mimeTypes().contains(ClipDescription.MIMETYPE_TEXT_PLAIN)
-                },
-                target = dropTarget
-            )
-            .then(
-                if (region.kind != RegionKind.HIDDEN) {
-                    Modifier.dragAndDropSource(
-                        drawDragDecoration = {
-                            drawRoundRect(
-                                color = Color(0x66666666),
-                                cornerRadius = CornerRadius(16.dp.toPx())
-                            )
-                        },
-                        block = {
-                            detectDragGesturesAfterLongPress(
-                                onDragStart = { offset ->
-                                    // Only header presses drag the region;
-                                    // icon long-presses are handled by cells.
-                                    if (offset.y <= headerBottomPx) {
-                                        currentOnRegionDragStart(currentRegionId)
-                                        startTransfer(
-                                            DragAndDropTransferData(
-                                                ClipData.newPlainText(
-                                                    CLIP_REGION,
-                                                    currentRegionId.toString()
-                                                )
-                                            )
-                                        )
-                                    }
-                                },
-                                onDrag = { _, _ -> }
-                            )
-                        }
-                    )
-                } else {
-                    Modifier
-                }
-            )
-    ) {
-        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp)) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onToggle)
-                    .padding(horizontal = 4.dp, vertical = 2.dp)
-                    .onGloballyPositioned {
-                        // Bounds are relative to the Column; add slack for the
-                        // card's inner padding so the whole strip counts.
-                        headerBottomPx = it.boundsInParent().bottom + 24f
-                    },
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                // Collapsed rows lead with the region's icon; expanded ones
-                // keep it small beside the title.
-                if (region.icon != null) {
-                    RegionIconGlyph(
-                        icon = region.icon,
-                        imageSize = if (expanded) 20.dp else 28.dp,
-                        fontSize = if (expanded) 14.sp else 22.sp
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                }
-                Text(
-                    text = region.label,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = if (region.kind == RegionKind.HIDDEN)
-                        MaterialTheme.colorScheme.outline
-                    else
-                        MaterialTheme.colorScheme.primary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (regionUi.items.any { it.isNew }) {
-                    Box(
-                        modifier = Modifier
-                            .padding(start = 6.dp)
-                            .size(8.dp)
-                            .background(MaterialTheme.colorScheme.primary, CircleShape)
-                    )
-                }
-                Spacer(modifier = Modifier.weight(1f))
-                Text(
-                    text = regionUi.items.size.toString(),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.outline
-                )
-                Icon(
-                    Icons.Filled.ArrowDropDown,
-                    contentDescription = if (expanded) "Collapse" else "Expand",
-                    tint = MaterialTheme.colorScheme.outline,
-                    modifier = Modifier.rotate(if (expanded) 180f else 0f)
-                )
-                Box {
-                    // Compact 36dp target (not the 48dp default): every
-                    // region's header has to fit on screen at once.
-                    IconButton(
-                        onClick = { headerMenu = true },
-                        modifier = Modifier
-                            .size(36.dp)
-                            .focusProperties { canFocus = false }
-                    ) {
-                        Icon(
-                            Icons.Filled.MoreVert,
-                            contentDescription = "Region menu",
-                            tint = MaterialTheme.colorScheme.outline
-                        )
-                    }
-                    DropdownMenu(expanded = headerMenu, onDismissRequest = { headerMenu = false }) {
-                        if (viewModel.canRename(region)) {
-                            DropdownMenuItem(
-                                text = { Text("Rename") },
-                                onClick = { headerMenu = false; renameDialog = true }
-                            )
-                        }
-                        DropdownMenuItem(
-                            text = { Text("Edit icon") },
-                            onClick = { headerMenu = false; iconDialog = true }
-                        )
-                        if (region.kind != RegionKind.HIDDEN) {
-                            DropdownMenuItem(
-                                text = { Text("Delete region") },
-                                onClick = { headerMenu = false; viewModel.deleteRegion(region) }
-                            )
-                        }
-                    }
-                }
-            }
-            if (expanded) {
-                Box(
-                    modifier = if (gridMaxHeight != null) {
-                        Modifier
-                            .heightIn(max = gridMaxHeight)
-                            .verticalScroll(rememberScrollState())
-                    } else {
-                        Modifier
-                    }
-                ) {
-                    IconGrid(
-                        regionUi.items, viewModel, onItemLongPress,
-                        menuItemId, onCloseMenu, firstItemFocus
-                    )
-                }
-            }
-        }
-    }
-
-    if (renameDialog) {
-        TextInputDialog(
-            title = "Rename region",
-            confirmLabel = "Rename",
-            initialValue = region.label,
-            onDismiss = { renameDialog = false },
-            onConfirm = { name ->
-                renameDialog = false
-                if (name.isNotBlank()) viewModel.renameRegion(region, name.trim())
-            }
-        )
-    }
-
-    if (iconDialog) {
-        RegionIconDialog(
-            current = region.icon,
-            onPick = { picked ->
-                iconDialog = false
-                viewModel.setRegionIcon(region, picked)
-            },
-            onCancel = { iconDialog = false }
-        )
     }
 }
 
@@ -721,20 +737,15 @@ private fun RegionIconDialog(
 @Composable
 private fun IconGrid(
     items: List<ItemEntity>,
+    areaWidth: Dp,
     viewModel: HomeViewModel,
-    onItemLongPress: (ItemEntity) -> Unit,
     menuItemId: Long? = null,
     onCloseMenu: () -> Unit = {},
     firstItemFocus: FocusRequester? = null
 ) {
     val iconSize = iconSizeFor(items.size)
     val cellWidth = (iconSize + 20.dp).coerceAtLeast(64.dp)
-
-    // Deterministic column count from the screen width; avoids subcompose
-    // layouts, which can't sit inside scrollable accordion sections.
-    val screenWidth = LocalConfiguration.current.screenWidthDp.dp
-    val cardWidth = screenWidth - 28.dp
-    val columns = (cardWidth / cellWidth).toInt().coerceAtLeast(1)
+    val columns = ((areaWidth - 12.dp) / cellWidth).toInt().coerceAtLeast(1)
 
     val firstItemId = items.firstOrNull()?.id
     Column(modifier = Modifier.fillMaxWidth()) {
@@ -746,7 +757,7 @@ private fun IconGrid(
                 rowItems.forEach { item ->
                     Box(modifier = Modifier.weight(1f).padding(2.dp)) {
                         AppCell(
-                            item, iconSize, viewModel, onItemLongPress,
+                            item, iconSize, viewModel,
                             menuOpen = item.id == menuItemId,
                             onCloseMenu = onCloseMenu,
                             focusRequester = if (item.id == firstItemId) firstItemFocus else null
@@ -768,7 +779,6 @@ private fun AppCell(
     item: ItemEntity,
     iconSize: Dp,
     viewModel: HomeViewModel,
-    onItemLongPress: (ItemEntity) -> Unit,
     menuOpen: Boolean = false,
     onCloseMenu: () -> Unit = {},
     focusRequester: FocusRequester? = null
@@ -793,8 +803,8 @@ private fun AppCell(
             .fillMaxWidth()
             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
             .clickable(onClick = { viewModel.launch(currentItem) })
-            // Long-press starts a drag; dropping back into the same region
-            // opens the item menu (see RegionList's onItemDropped). Two
+            // Long-press starts a drag; dropping back into the icon area
+            // opens the item menu (see IconArea's drop target). Two
             // deliberate choices here: the gesture-scope source API (the
             // transferData overload consumes plain taps, breaking click-to-
             // launch), and an explicit drag decoration (the default shadow
@@ -846,9 +856,19 @@ private fun AppCell(
                 )
             }
         }
+        // Icons sit directly on the wallpaper now, so labels are white
+        // with a soft shadow (the classic launcher treatment).
         Text(
             text = item.label,
             fontSize = 11.sp,
+            color = Color.White,
+            style = TextStyle(
+                shadow = Shadow(
+                    color = Color(0xCC000000),
+                    offset = Offset(0f, 1f),
+                    blurRadius = 4f
+                )
+            ),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center,

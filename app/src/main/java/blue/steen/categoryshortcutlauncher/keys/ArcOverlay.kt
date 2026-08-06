@@ -63,6 +63,9 @@ class ArcOverlayController(
     /** Short haptic tick whenever the hovered pill changes. */
     var vibrateOnSelection: Boolean = true
 
+    /** Tick strength, percent of the vibrator's full amplitude. */
+    var vibrationIntensityPercent: Int = 50
+
     /** Radius of the floating icon; the commit boundary in float mode. */
     var floatIconRadiusPx: Float = 0f
 
@@ -79,17 +82,8 @@ class ArcOverlayController(
             @Suppress("DEPRECATION")
             context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
         }
-    private val tickEffect: VibrationEffect =
-        // Predefined TICK is crispest, but support is per-device; fall back
-        // to a plain short buzz so the option never silently does nothing.
-        if (android.os.Build.VERSION.SDK_INT >= 30 &&
-            vibrator?.areAllEffectsSupported(VibrationEffect.EFFECT_TICK) ==
-            Vibrator.VIBRATION_EFFECT_SUPPORT_YES
-        ) {
-            VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK)
-        } else {
-            VibrationEffect.createOneShot(15, 120)
-        }
+    // The tick is a one-shot with explicit amplitude (not the predefined
+    // TICK effect) so the intensity slider actually changes something.
 
     // Read live, not cached: a fold/unfold or display switch changes the
     // density under a long-lived service.
@@ -205,16 +199,18 @@ class ArcOverlayController(
     }
 
     private fun tick() {
+        val amplitude = (vibrationIntensityPercent * 255 / 100).coerceIn(1, 255)
+        val effect = VibrationEffect.createOneShot(20, amplitude)
         runCatching {
             if (android.os.Build.VERSION.SDK_INT >= 33) {
                 // Attributed as touch feedback — unattributed vibration from
                 // a background service gets suppressed on some OEMs.
                 vibrator?.vibrate(
-                    tickEffect,
+                    effect,
                     VibrationAttributes.createForUsage(VibrationAttributes.USAGE_TOUCH)
                 )
             } else {
-                vibrator?.vibrate(tickEffect)
+                vibrator?.vibrate(effect)
             }
         }
     }

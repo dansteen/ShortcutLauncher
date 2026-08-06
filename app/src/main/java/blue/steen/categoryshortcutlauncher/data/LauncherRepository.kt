@@ -20,6 +20,8 @@ class LauncherRepository private constructor(context: Context) {
 
     private val appContext = context.applicationContext
     private val dao = LauncherDatabase.get(appContext).launcherDao()
+    private val prefs =
+        appContext.getSharedPreferences("launcher_repository", Context.MODE_PRIVATE)
     val inventory = AppInventory(appContext)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val syncMutex = Mutex()
@@ -27,6 +29,16 @@ class LauncherRepository private constructor(context: Context) {
 
     fun observeRegions(): Flow<List<RegionEntity>> = dao.observeRegions()
     fun observeItems(): Flow<List<ItemEntity>> = dao.observeItems()
+
+    /** Which screen edge the homescreen's section strip sits on. */
+    val homeStripEdge = kotlinx.coroutines.flow.MutableStateFlow(
+        prefs.getString(PREF_STRIP_EDGE, "left") ?: "left"
+    )
+
+    fun setHomeStripEdge(edge: String) {
+        prefs.edit().putString(PREF_STRIP_EDGE, edge).apply()
+        homeStripEdge.value = edge
+    }
 
     @Synchronized
     fun start() {
@@ -227,6 +239,7 @@ class LauncherRepository private constructor(context: Context) {
     companion object {
         private const val KEY_OTHER = "OTHER"
         private const val KEY_HIDDEN = "HIDDEN"
+        private const val PREF_STRIP_EDGE = "home_strip_edge"
 
         @Volatile
         private var instance: LauncherRepository? = null

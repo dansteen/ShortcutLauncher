@@ -34,15 +34,21 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     val allRegions: StateFlow<List<RegionEntity>> = repo.observeRegions()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    /** Populated regions with their (optionally filtered) items, in display order. */
+    /** Populated regions with their items, in display order (unfiltered). */
     val regions: StateFlow<List<RegionUi>> =
-        combine(repo.observeRegions(), repo.observeItems(), query) { regions, items, q ->
+        combine(repo.observeRegions(), repo.observeItems()) { regions, items ->
             val byRegion = items.groupBy { it.regionId }
             regions.mapNotNull { region ->
-                var list = byRegion[region.id].orEmpty()
-                if (q.isNotBlank()) list = list.filter { matches(it.label, q.trim()) }
-                if (list.isEmpty()) null else RegionUi(region, list)
+                byRegion[region.id]?.let { RegionUi(region, it) }
             }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /** Items matching the query, across every region (empty when not searching). */
+    val searchResults: StateFlow<List<ItemEntity>> =
+        combine(repo.observeItems(), query) { items, q ->
+            if (q.isBlank()) emptyList()
+            else items.filter { matches(it.label, q.trim()) }
+                .sortedBy { it.label.lowercase() }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     init {
@@ -58,14 +64,19 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * The accordion's single expanded region (null = all collapsed).
-     * Session state only — a fresh homescreen starts fully collapsed.
+     * The section shown in the icon area (null = the first region).
+     * Session state only.
      */
-    val expandedRegion = MutableStateFlow<Long?>(null)
+    val selectedRegion = MutableStateFlow<Long?>(null)
 
-    fun toggleRegion(regionId: Long) {
-        expandedRegion.value = if (expandedRegion.value == regionId) null else regionId
+    fun selectRegion(regionId: Long) {
+        selectedRegion.value = regionId
     }
+
+    /** Which screen edge the section strip sits on: left/right/top/bottom. */
+    val stripEdge: StateFlow<String> = repo.homeStripEdge
+
+    fun setStripEdge(edge: String) = repo.setHomeStripEdge(edge)
 
     fun setRegionIcon(region: RegionEntity, icon: String?) {
         viewModelScope.launch { repo.setRegionIcon(region.id, icon) }
@@ -103,6 +114,11 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
     fun moveItem(item: ItemEntity, regionId: Long) {
         viewModelScope.launch { repo.moveItem(item.id, regionId) }
+    }
+
+    /** Same, by id — used by strip-chip drops, which only carry the item id. */
+    fun moveItemById(itemId: Long, regionId: Long) {
+        viewModelScope.launch { repo.moveItem(itemId, regionId) }
     }
 
     suspend fun shortcutsFor(item: ItemEntity): List<Pair<String, String>> =
