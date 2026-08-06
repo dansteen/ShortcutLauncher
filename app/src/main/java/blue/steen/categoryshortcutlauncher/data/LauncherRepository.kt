@@ -40,6 +40,16 @@ class LauncherRepository private constructor(context: Context) {
         homeStripEdge.value = edge
     }
 
+    /** Homescreen app-icon size in dp. */
+    val homeIconSizeDp = kotlinx.coroutines.flow.MutableStateFlow(
+        prefs.getInt(PREF_ICON_SIZE, 60)
+    )
+
+    fun setHomeIconSizeDp(size: Int) {
+        prefs.edit().putInt(PREF_ICON_SIZE, size).apply()
+        homeIconSizeDp.value = size
+    }
+
     @Synchronized
     fun start() {
         if (started) return
@@ -240,6 +250,7 @@ class LauncherRepository private constructor(context: Context) {
         private const val KEY_OTHER = "OTHER"
         private const val KEY_HIDDEN = "HIDDEN"
         private const val PREF_STRIP_EDGE = "home_strip_edge"
+        private const val PREF_ICON_SIZE = "home_icon_size"
 
         @Volatile
         private var instance: LauncherRepository? = null

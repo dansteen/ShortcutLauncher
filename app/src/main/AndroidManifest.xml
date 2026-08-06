@@ -25,6 +25,21 @@
         <intent>
             <action android:name="net.dinglisch.android.tasker.ACTION_TASK"/>
         </intent>
+        <!-- Discover installed icon packs (section icons). -->
+        <intent>
+            <action android:name="org.adw.launcher.THEMES"/>
+        </intent>
+        <intent>
+            <action android:name="com.novalauncher.THEME"/>
+        </intent>
+        <intent>
+            <action android:name="com.gau.go.launcherex.theme"/>
+        </intent>
+        <intent>
+            <action android:name="org.adw.ActivityStarter.THEMES"/>
+        </intent>
+        <!-- Samsung's Wallpaper and style picker. -->
+        <package android:name="com.samsung.android.app.dressroom"/>
         <package android:name="net.dinglisch.android.taskerm"/>
     </queries>
 

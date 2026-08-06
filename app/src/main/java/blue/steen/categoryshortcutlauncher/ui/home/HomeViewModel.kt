@@ -34,12 +34,18 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     val allRegions: StateFlow<List<RegionEntity>> = repo.observeRegions()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    /** Populated regions with their items, in display order (unfiltered). */
+    /**
+     * Regions for the strip, in display order: every populated region, plus
+     * empty CUSTOM ones — a freshly created region must appear so apps can
+     * be dropped into it. Empty auto-created regions stay hidden.
+     */
     val regions: StateFlow<List<RegionUi>> =
         combine(repo.observeRegions(), repo.observeItems()) { regions, items ->
             val byRegion = items.groupBy { it.regionId }
             regions.mapNotNull { region ->
-                byRegion[region.id]?.let { RegionUi(region, it) }
+                val list = byRegion[region.id].orEmpty()
+                if (list.isEmpty() && region.kind != RegionKind.CUSTOM) null
+                else RegionUi(region, list)
             }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
@@ -77,6 +83,11 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     val stripEdge: StateFlow<String> = repo.homeStripEdge
 
     fun setStripEdge(edge: String) = repo.setHomeStripEdge(edge)
+
+    /** App icon size on the homescreen, in dp. */
+    val iconSizeDp: StateFlow<Int> = repo.homeIconSizeDp
+
+    fun setIconSizeDp(size: Int) = repo.setHomeIconSizeDp(size)
 
     fun setRegionIcon(region: RegionEntity, icon: String?) {
         viewModelScope.launch { repo.setRegionIcon(region.id, icon) }

@@ -25,6 +25,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -34,6 +36,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -52,6 +56,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -84,12 +89,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.TextFieldValue
@@ -99,6 +106,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import blue.steen.categoryshortcutlauncher.data.IconPacks
 import blue.steen.categoryshortcutlauncher.data.ItemEntity
 import blue.steen.categoryshortcutlauncher.data.ItemKind
 import blue.steen.categoryshortcutlauncher.data.RegionEntity
@@ -434,7 +442,9 @@ private fun IconArea(
             target = areaTarget
         )
     ) {
-        val cellWidth = ICON_SIZE + 20.dp
+        val iconSizeDp by viewModel.iconSizeDp.collectAsState()
+        val iconSize = iconSizeDp.dp
+        val cellWidth = iconSize + 20.dp
         val columns = ((maxWidth - 12.dp) / cellWidth).toInt().coerceAtLeast(1)
         val rows = remember(items, columns) { items.chunked(columns) }
         val firstItemId = items.firstOrNull()?.id
@@ -471,7 +481,7 @@ private fun IconArea(
                     rowItems.forEach { item ->
                         Box(modifier = Modifier.weight(1f).padding(2.dp)) {
                             AppCell(
-                                item, ICON_SIZE, viewModel,
+                                item, iconSize, viewModel,
                                 menuOpen = item.id == menuItem?.id,
                                 onCloseMenu = { menuItem = null },
                                 focusRequester = if (item.id == firstItemId) {
@@ -502,6 +512,7 @@ private fun SearchBar(
     var menuOpen by remember { mutableStateOf(false) }
     var newRegionDialog by remember { mutableStateOf(false) }
     var stripDialog by remember { mutableStateOf(false) }
+    var resizeDialog by remember { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
     val focusTick by viewModel.searchFocusRequests.collectAsState()
 
@@ -603,6 +614,10 @@ private fun SearchBar(
                         onClick = { menuOpen = false; stripDialog = true }
                     )
                     DropdownMenuItem(
+                        text = { Text("Resize icons") },
+                        onClick = { menuOpen = false; resizeDialog = true }
+                    )
+                    DropdownMenuItem(
                         text = { Text("Set wallpaper") },
                         onClick = { menuOpen = false; menuActions.onSetWallpaper() }
                     )
@@ -627,6 +642,30 @@ private fun SearchBar(
             onConfirm = { name ->
                 newRegionDialog = false
                 if (name.isNotBlank()) viewModel.createRegion(name.trim())
+            }
+        )
+    }
+
+    if (resizeDialog) {
+        val iconSizeDp by viewModel.iconSizeDp.collectAsState()
+        AlertDialog(
+            onDismissRequest = { resizeDialog = false },
+            title = { Text("Icon size") },
+            text = {
+                Column {
+                    Text(
+                        "$iconSizeDp dp — the grid behind updates live",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Slider(
+                        value = iconSizeDp.toFloat(),
+                        onValueChange = { viewModel.setIconSizeDp(it.toInt()) },
+                        valueRange = 36f..96f
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { resizeDialog = false }) { Text("Done") }
             }
         )
     }
@@ -673,8 +712,6 @@ private fun SearchBar(
     }
 }
 
-/** One fixed icon size everywhere — sections no longer resize their icons. */
-private val ICON_SIZE = 60.dp
 
 /** A region's icon: emoji drawn as text, "file:" images as bitmaps. */
 @Composable
@@ -712,6 +749,7 @@ private fun RegionIconDialog(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var packDialog by remember { mutableStateOf(false) }
     val imagePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
     ) { uri ->
@@ -721,6 +759,16 @@ private fun RegionIconDialog(
             }
             if (imported != null) onPick(imported)
         }
+    }
+    if (packDialog) {
+        IconPackDialog(
+            onPick = { spec ->
+                packDialog = false
+                onPick(spec)
+            },
+            onCancel = { packDialog = false }
+        )
+        return
     }
     AlertDialog(
         onDismissRequest = onCancel,
@@ -746,7 +794,7 @@ private fun RegionIconDialog(
                         )
                     }
                 }
-                Row(modifier = Modifier.padding(top = 8.dp)) {
+                FlowRow(modifier = Modifier.padding(top = 8.dp)) {
                     TextButton(onClick = {
                         imagePicker.launch(
                             PickVisualMediaRequest(
@@ -754,6 +802,7 @@ private fun RegionIconDialog(
                             )
                         )
                     }) { Text("Choose image…") }
+                    TextButton(onClick = { packDialog = true }) { Text("From icon pack…") }
                     if (current != null) {
                         TextButton(onClick = { onPick(null) }) { Text("Remove icon") }
                     }
@@ -790,6 +839,7 @@ private fun AppCell(
     // directly — it would keep transferring the id of whatever app first
     // occupied this slot (dragging then acts on the wrong item entirely).
     val currentItem by rememberUpdatedState(item)
+    val haptics = LocalHapticFeedback.current
 
     Column(
         modifier = Modifier
@@ -813,6 +863,7 @@ private fun AppCell(
                 block = {
                     detectDragGesturesAfterLongPress(
                         onDragStart = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                             startTransfer(
                                 DragAndDropTransferData(
                                     ClipData.newPlainText(CLIP_ITEM, currentItem.id.toString())
@@ -932,6 +983,131 @@ private fun ItemCellMenu(item: ItemEntity, viewModel: HomeViewModel, onDismiss: 
                 }
         }
     }
+}
+
+/**
+ * Browse locally installed icon packs: pick a pack, search its catalog,
+ * tap an icon. The chosen drawable is copied into the app's own icon
+ * store, so the pack can be uninstalled afterward without breaking it.
+ */
+@Composable
+private fun IconPackDialog(
+    onPick: (String) -> Unit,
+    onCancel: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val packs by produceState(emptyList<IconPacks.Pack>()) {
+        value = withContext(Dispatchers.IO) { IconPacks.installedPacks(context) }
+    }
+    var chosen by remember { mutableStateOf<IconPacks.Pack?>(null) }
+    var names by remember { mutableStateOf<List<String>>(emptyList()) }
+    var filter by remember { mutableStateOf("") }
+    LaunchedEffect(chosen) {
+        names = chosen?.let {
+            withContext(Dispatchers.IO) { IconPacks.iconNames(context, it.packageName) }
+        }.orEmpty()
+    }
+    AlertDialog(
+        onDismissRequest = onCancel,
+        title = { Text(chosen?.label ?: "Icon packs") },
+        text = {
+            val pack = chosen
+            if (pack == null) {
+                if (packs.isEmpty()) {
+                    Text(
+                        "No icon packs installed. Icon packs from the Play " +
+                            "Store (ADW/Nova-compatible) show up here."
+                    )
+                } else {
+                    LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
+                        items(packs, key = { it.packageName }) { p ->
+                            Text(
+                                p.label,
+                                style = MaterialTheme.typography.bodyLarge,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { chosen = p }
+                                    .padding(vertical = 12.dp)
+                            )
+                        }
+                    }
+                }
+            } else {
+                Column {
+                    OutlinedTextField(
+                        value = filter,
+                        onValueChange = { filter = it },
+                        singleLine = true,
+                        placeholder = { Text("Search icons") },
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)
+                    )
+                    val shownNames = remember(names, filter) {
+                        val q = filter.trim().replace(' ', '_')
+                        if (q.isBlank()) names
+                        else names.filter { it.contains(q, ignoreCase = true) }
+                    }
+                    Text(
+                        "${shownNames.size} icons",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.outline
+                    )
+                    LazyVerticalGrid(
+                        columns = GridCells.Adaptive(56.dp),
+                        modifier = Modifier.fillMaxWidth().height(320.dp)
+                    ) {
+                        items(shownNames.size, key = { shownNames[it] }) { index ->
+                            val name = shownNames[index]
+                            val bmp by produceState<ImageBitmap?>(
+                                null, name, pack.packageName
+                            ) {
+                                value = withContext(Dispatchers.IO) {
+                                    IconPacks.loadIcon(context, pack.packageName, name)
+                                        ?.asImageBitmap()
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .padding(4.dp)
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    // A faint dark backing so white-line
+                                    // packs stay visible on the dialog.
+                                    .background(Color(0x40000000))
+                                    .clickable {
+                                        scope.launch {
+                                            val spec = withContext(Dispatchers.IO) {
+                                                IconPacks.loadIcon(
+                                                    context, pack.packageName, name
+                                                )?.let {
+                                                    ContextIcons.importBitmap(context, it)
+                                                }
+                                            }
+                                            if (spec != null) onPick(spec)
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                bmp?.let {
+                                    Image(
+                                        bitmap = it,
+                                        contentDescription = name,
+                                        modifier = Modifier.size(44.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = { if (chosen != null) chosen = null else onCancel() }) {
+                Text(if (chosen != null) "Back" else "Cancel")
+            }
+        }
+    )
 }
 
 @Composable

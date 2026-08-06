@@ -44,6 +44,28 @@ object ContextIcons {
         null
     }
 
+    /** Stores an already-decoded bitmap (e.g. from an icon pack), downscaled. */
+    fun importBitmap(context: Context, bitmap: Bitmap): String? = try {
+        val maxSide = maxOf(bitmap.width, bitmap.height)
+        val scaled = if (maxSide > MAX_DIMENSION) {
+            val scale = MAX_DIMENSION.toFloat() / maxSide
+            Bitmap.createScaledBitmap(
+                bitmap,
+                (bitmap.width * scale).toInt().coerceAtLeast(1),
+                (bitmap.height * scale).toInt().coerceAtLeast(1),
+                true
+            )
+        } else {
+            bitmap
+        }
+        val dir = File(context.filesDir, DIR).apply { mkdirs() }
+        val file = File(dir, "${UUID.randomUUID()}.png")
+        file.outputStream().use { scaled.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        FILE_PREFIX + file.name
+    } catch (e: Exception) {
+        null
+    }
+
     fun bitmapFor(context: Context, icon: String): Bitmap? {
         if (!isFile(icon)) return null
         val file = File(File(context.filesDir, DIR), icon.removePrefix(FILE_PREFIX))

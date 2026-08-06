@@ -169,9 +169,7 @@ class SettingsActivity : ComponentActivity() {
                 title = "Set wallpaper",
                 subtitle = "The homescreen shows the system wallpaper"
             ) {
-                startActivity(
-                    Intent.createChooser(Intent(Intent.ACTION_SET_WALLPAPER), "Set wallpaper")
-                )
+                LauncherUtils.openWallpaperPicker(this@SettingsActivity)
             }
 
             SettingsRow(

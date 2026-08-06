@@ -47,6 +47,27 @@ public class LauncherUtils {
         }
     }
 
+    /**
+     * Opens the richest wallpaper picker available: Samsung's "Wallpaper
+     * and style" (which fronts its wallpaper services — video and dynamic
+     * wallpapers) when present, else the standard chooser.
+     */
+    public static void openWallpaperPicker(Activity context) {
+        if (context == null)
+            return;
+        try {
+            Intent samsung = new Intent(Intent.ACTION_MAIN).setClassName(
+                    "com.samsung.android.app.dressroom",
+                    "com.samsung.android.app.dressroom.presentation.settings.WallpaperSettingActivity");
+            context.startActivity(samsung);
+            return;
+        } catch (Exception ignored) {
+            // Not a Samsung device (or the picker moved): fall through.
+        }
+        context.startActivity(Intent.createChooser(
+                new Intent(Intent.ACTION_SET_WALLPAPER), "Set wallpaper"));
+    }
+
     public static boolean isMyAppLauncherDefault(Context context) {
 
         if (context == null)
