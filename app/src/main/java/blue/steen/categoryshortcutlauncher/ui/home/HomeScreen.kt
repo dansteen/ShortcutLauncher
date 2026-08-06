@@ -42,6 +42,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreVert
@@ -58,6 +59,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.lightColorScheme
@@ -513,6 +515,7 @@ private fun SearchBar(
     var newRegionDialog by remember { mutableStateOf(false) }
     var stripDialog by remember { mutableStateOf(false) }
     var resizeDialog by remember { mutableStateOf(false) }
+    var rotationDialog by remember { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
     val focusTick by viewModel.searchFocusRequests.collectAsState()
 
@@ -622,6 +625,10 @@ private fun SearchBar(
                         onClick = { menuOpen = false; menuActions.onSetWallpaper() }
                     )
                     DropdownMenuItem(
+                        text = { Text("Wallpaper rotation") },
+                        onClick = { menuOpen = false; rotationDialog = true }
+                    )
+                    DropdownMenuItem(
                         text = { Text("Shortcuts") },
                         onClick = { menuOpen = false; menuActions.onKeyboardShortcuts() }
                     )
@@ -643,6 +650,13 @@ private fun SearchBar(
                 newRegionDialog = false
                 if (name.isNotBlank()) viewModel.createRegion(name.trim())
             }
+        )
+    }
+
+    if (rotationDialog) {
+        WallpaperRotationDialog(
+            viewModel = viewModel,
+            onDismiss = { rotationDialog = false }
         )
     }
 
@@ -983,6 +997,116 @@ private fun ItemCellMenu(item: ItemEntity, viewModel: HomeViewModel, onDismiss: 
                 }
         }
     }
+}
+
+/**
+ * Configure intermittent wallpapers from a public Pinterest board: paste
+ * a board (or pin) link, choose how often, and the system wallpaper
+ * rotates through the board's recent pins.
+ */
+@Composable
+private fun WallpaperRotationDialog(
+    viewModel: HomeViewModel,
+    onDismiss: () -> Unit
+) {
+    val config by viewModel.wallpaperRotation.collectAsState()
+    var url by remember { mutableStateOf(config.boardUrl) }
+    var enabled by remember { mutableStateOf(config.enabled) }
+    var interval by remember { mutableStateOf(config.intervalMinutes) }
+    var applyToLock by remember { mutableStateOf(config.applyToLock) }
+    var wifiOnly by remember { mutableStateOf(config.wifiOnly) }
+
+    fun current() = config.copy(
+        boardUrl = url.trim(),
+        enabled = enabled,
+        intervalMinutes = interval,
+        applyToLock = applyToLock,
+        wifiOnly = wifiOnly
+    )
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Wallpaper rotation") },
+        text = {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                OutlinedTextField(
+                    value = url,
+                    onValueChange = { url = it },
+                    singleLine = true,
+                    label = { Text("Pinterest board or pin link") },
+                    placeholder = { Text("pinterest.com/user/board") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (config.boardPath.isNotBlank()) {
+                    Text(
+                        "Board: ${config.boardPath} — rotates through its " +
+                            "~25 most recent pins",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.outline,
+                        modifier = Modifier.padding(top = 2.dp)
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+                ) {
+                    Text("Rotate automatically", modifier = Modifier.weight(1f))
+                    Switch(checked = enabled, onCheckedChange = { enabled = it })
+                }
+                if (enabled) {
+                    listOf(
+                        60 to "Every hour",
+                        180 to "Every 3 hours",
+                        360 to "Every 6 hours",
+                        1440 to "Once a day"
+                    ).forEach { (minutes, label) ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { interval = minutes }
+                        ) {
+                            RadioButton(
+                                selected = interval == minutes,
+                                onClick = { interval = minutes }
+                            )
+                            Text(label, style = MaterialTheme.typography.bodyLarge)
+                        }
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
+                ) {
+                    Text("Also set the lock screen", modifier = Modifier.weight(1f))
+                    Switch(checked = applyToLock, onCheckedChange = { applyToLock = it })
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Wi-Fi only", modifier = Modifier.weight(1f))
+                    Switch(checked = wifiOnly, onCheckedChange = { wifiOnly = it })
+                }
+                TextButton(
+                    enabled = url.isNotBlank(),
+                    onClick = {
+                        viewModel.saveWallpaperRotation(current())
+                        viewModel.rotateWallpaperNow()
+                    }
+                ) { Text("Rotate now") }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                viewModel.saveWallpaperRotation(current())
+                onDismiss()
+            }) { Text("Save") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
 }
 
 /**

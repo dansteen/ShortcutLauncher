@@ -50,6 +50,49 @@ class LauncherRepository private constructor(context: Context) {
         homeIconSizeDp.value = size
     }
 
+    /** Intermittent Pinterest wallpapers (see [WallpaperRotation]). */
+    data class WallpaperRotationConfig(
+        val enabled: Boolean,
+        /** As the user entered it — a board or pin URL. */
+        val boardUrl: String,
+        /** Resolved "/user/board" path; blank until first resolution. */
+        val boardPath: String,
+        val intervalMinutes: Int,
+        val applyToLock: Boolean,
+        val wifiOnly: Boolean
+    )
+
+    val wallpaperRotation = kotlinx.coroutines.flow.MutableStateFlow(
+        WallpaperRotationConfig(
+            enabled = prefs.getBoolean(PREF_WP_ENABLED, false),
+            boardUrl = prefs.getString(PREF_WP_URL, "") ?: "",
+            boardPath = prefs.getString(PREF_WP_BOARD, "") ?: "",
+            intervalMinutes = prefs.getInt(PREF_WP_INTERVAL, 360),
+            applyToLock = prefs.getBoolean(PREF_WP_LOCK, false),
+            wifiOnly = prefs.getBoolean(PREF_WP_WIFI, true)
+        )
+    )
+
+    fun setWallpaperRotation(config: WallpaperRotationConfig) {
+        prefs.edit()
+            .putBoolean(PREF_WP_ENABLED, config.enabled)
+            .putString(PREF_WP_URL, config.boardUrl)
+            .putString(PREF_WP_BOARD, config.boardPath)
+            .putInt(PREF_WP_INTERVAL, config.intervalMinutes)
+            .putBoolean(PREF_WP_LOCK, config.applyToLock)
+            .putBoolean(PREF_WP_WIFI, config.wifiOnly)
+            .apply()
+        wallpaperRotation.value = config
+        WallpaperRotation.syncSchedule(appContext, config)
+    }
+
+    /** The pin last used, to avoid an immediate repeat. */
+    var lastWallpaperUrl: String?
+        get() = prefs.getString(PREF_WP_LAST, null)
+        set(value) {
+            prefs.edit().putString(PREF_WP_LAST, value).apply()
+        }
+
     @Synchronized
     fun start() {
         if (started) return
@@ -251,6 +294,13 @@ class LauncherRepository private constructor(context: Context) {
         private const val KEY_HIDDEN = "HIDDEN"
         private const val PREF_STRIP_EDGE = "home_strip_edge"
         private const val PREF_ICON_SIZE = "home_icon_size"
+        private const val PREF_WP_ENABLED = "wp_rotation_enabled"
+        private const val PREF_WP_URL = "wp_rotation_url"
+        private const val PREF_WP_BOARD = "wp_rotation_board"
+        private const val PREF_WP_INTERVAL = "wp_rotation_interval_min"
+        private const val PREF_WP_LOCK = "wp_rotation_lock"
+        private const val PREF_WP_WIFI = "wp_rotation_wifi_only"
+        private const val PREF_WP_LAST = "wp_rotation_last_url"
 
         @Volatile
         private var instance: LauncherRepository? = null

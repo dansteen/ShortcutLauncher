@@ -8,6 +8,7 @@ import blue.steen.categoryshortcutlauncher.data.ItemEntity
 import blue.steen.categoryshortcutlauncher.data.LauncherRepository
 import blue.steen.categoryshortcutlauncher.data.RegionEntity
 import blue.steen.categoryshortcutlauncher.data.RegionKind
+import blue.steen.categoryshortcutlauncher.data.WallpaperRotation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -91,6 +92,50 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setRegionIcon(region: RegionEntity, icon: String?) {
         viewModelScope.launch { repo.setRegionIcon(region.id, icon) }
+    }
+
+    /** Pinterest wallpaper rotation config. */
+    val wallpaperRotation: StateFlow<LauncherRepository.WallpaperRotationConfig> =
+        repo.wallpaperRotation
+
+    /**
+     * Persists the rotation config, resolving a changed link to its board
+     * (a pin link resolves to the board it was saved to).
+     */
+    fun saveWallpaperRotation(config: LauncherRepository.WallpaperRotationConfig) {
+        viewModelScope.launch {
+            var resolved = config
+            val previous = repo.wallpaperRotation.value
+            if (config.boardUrl.isNotBlank() && config.boardUrl != previous.boardUrl) {
+                val path = withContext(Dispatchers.IO) {
+                    runCatching { WallpaperRotation.resolveBoardPath(config.boardUrl) }
+                        .getOrNull()
+                }
+                if (path == null) {
+                    resolved = config.copy(boardPath = "")
+                    _events.emit("Couldn't find a Pinterest board at that link")
+                } else {
+                    resolved = config.copy(boardPath = path)
+                    _events.emit("Board set: $path")
+                }
+            }
+            repo.setWallpaperRotation(resolved)
+        }
+    }
+
+    fun rotateWallpaperNow() {
+        viewModelScope.launch {
+            _events.emit("Fetching a wallpaper from Pinterest…")
+            val result = withContext(Dispatchers.IO) {
+                runCatching { WallpaperRotation.rotate(getApplication()) }
+            }
+            _events.emit(
+                result.fold(
+                    { "Wallpaper updated" },
+                    { "Wallpaper rotation failed — ${it.message}" }
+                )
+            )
+        }
     }
 
     /** Bumped when hardware-keyboard type-ahead wants the search field focused. */

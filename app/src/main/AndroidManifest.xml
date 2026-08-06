@@ -9,6 +9,7 @@
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
     <!-- Haptic tick when a launch-arc pill is highlighted. -->
     <uses-permission android:name="android.permission.VIBRATE"/>
+    <uses-permission android:name="android.permission.SET_WALLPAPER"/>
     <!-- Never grantable by the user — held only when granted via
          `adb shell pm grant` (dev devices). One UI gates the Wallpaper
          and style screen behind it; without the grant the app falls back
