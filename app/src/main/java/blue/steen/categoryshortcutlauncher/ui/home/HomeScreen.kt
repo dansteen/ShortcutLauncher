@@ -14,6 +14,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.draganddrop.dragAndDropSource
 import androidx.compose.foundation.draganddrop.dragAndDropTarget
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -166,7 +167,36 @@ fun HomeScreen(viewModel: HomeViewModel, menuActions: HomeMenuActions) {
     LauncherTheme {
         val firstIconFocus = remember { FocusRequester() }
         val edge by viewModel.stripEdge.collectAsState()
-        Box(modifier = Modifier.fillMaxSize()) {
+        val doubleTapHide by viewModel.doubleTapHide.collectAsState()
+
+        // Double-tapping bare wallpaper hides all the chrome to admire the
+        // art; any single tap brings it back. Child taps (icons, chips,
+        // search) consume their events, so this only fires on background.
+        var chromeHidden by remember { mutableStateOf(false) }
+        val lifecycleOwner = LocalLifecycleOwner.current
+        DisposableEffect(lifecycleOwner) {
+            val observer = LifecycleEventObserver { _, event ->
+                // Leaving and returning always comes back with chrome.
+                if (event == Lifecycle.Event.ON_STOP) chromeHidden = false
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(doubleTapHide) {
+                    detectTapGestures(
+                        onDoubleTap = {
+                            if (doubleTapHide && !chromeHidden) chromeHidden = true
+                        },
+                        onTap = {
+                            if (chromeHidden) chromeHidden = false
+                        }
+                    )
+                }
+        ) {
         // On compact screens (a dual-screen device's cover display), a
         // dedicated rotation source is rendered by the launcher itself —
         // Android has only one system wallpaper, and it belongs to the
@@ -211,19 +241,21 @@ fun HomeScreen(viewModel: HomeViewModel, menuActions: HomeMenuActions) {
                 )
             }
         }
-        Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
-            if (edge == "top") RegionStrip(viewModel, horizontal = true)
-            Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                if (edge == "left") RegionStrip(viewModel, horizontal = false)
-                IconArea(
-                    viewModel = viewModel,
-                    firstIconFocus = firstIconFocus,
-                    modifier = Modifier.weight(1f).fillMaxHeight()
-                )
-                if (edge == "right") RegionStrip(viewModel, horizontal = false)
+        if (!chromeHidden) {
+            Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
+                if (edge == "top") RegionStrip(viewModel, horizontal = true)
+                Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    if (edge == "left") RegionStrip(viewModel, horizontal = false)
+                    IconArea(
+                        viewModel = viewModel,
+                        firstIconFocus = firstIconFocus,
+                        modifier = Modifier.weight(1f).fillMaxHeight()
+                    )
+                    if (edge == "right") RegionStrip(viewModel, horizontal = false)
+                }
+                if (edge == "bottom") RegionStrip(viewModel, horizontal = true)
+                SearchBar(viewModel, menuActions, firstIconFocus)
             }
-            if (edge == "bottom") RegionStrip(viewModel, horizontal = true)
-            SearchBar(viewModel, menuActions, firstIconFocus)
         }
         }
     }
@@ -445,14 +477,14 @@ private fun RegionIconCell(
         ) {
             RegionIconGlyph(
                 region.icon,
-                imageSize = (railDp * 3 / 5).dp,
-                fontSize = (railDp * 45 / 100).sp
+                imageSize = (railDp - 6).dp,
+                fontSize = (railDp * 62 / 100).sp
             )
             if (region.icon == null) {
                 // No icon set: a lettered dot keeps the rail scannable.
                 Box(
                     modifier = Modifier
-                        .size((railDp * 3 / 5).dp)
+                        .size((railDp - 8).dp)
                         .background(
                             MaterialTheme.colorScheme.secondaryContainer,
                             CircleShape

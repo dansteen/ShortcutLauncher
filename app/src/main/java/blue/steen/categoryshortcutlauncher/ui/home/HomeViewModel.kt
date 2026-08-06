@@ -97,6 +97,9 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setRailIconSizeDp(size: Int) = repo.setHomeRailIconSizeDp(size)
 
+    /** Whether double-tapping the background hides the homescreen chrome. */
+    val doubleTapHide: StateFlow<Boolean> = repo.homeDoubleTapHide
+
     fun setRegionIcon(region: RegionEntity, icon: String?) {
         viewModelScope.launch { repo.setRegionIcon(region.id, icon) }
     }

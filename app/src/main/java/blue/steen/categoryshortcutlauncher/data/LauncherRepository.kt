@@ -60,6 +60,16 @@ class LauncherRepository private constructor(context: Context) {
         homeRailIconSizeDp.value = size
     }
 
+    /** Double-tapping the homescreen background hides the chrome. */
+    val homeDoubleTapHide = kotlinx.coroutines.flow.MutableStateFlow(
+        prefs.getBoolean(PREF_DOUBLE_TAP_HIDE, true)
+    )
+
+    fun setHomeDoubleTapHide(enabled: Boolean) {
+        prefs.edit().putBoolean(PREF_DOUBLE_TAP_HIDE, enabled).apply()
+        homeDoubleTapHide.value = enabled
+    }
+
     /** Intermittent Pinterest wallpapers (see [WallpaperRotation]). */
     data class WallpaperRotationConfig(
         val enabled: Boolean,
@@ -387,6 +397,7 @@ class LauncherRepository private constructor(context: Context) {
         private const val PREF_WP_MAIN_VERSION = "wp_rotation_main_version"
         private const val PREF_WP_MAIN_SET_ID = "wp_rotation_main_set_id"
         private const val PREF_RAIL_ICON_SIZE = "home_rail_icon_size"
+        private const val PREF_DOUBLE_TAP_HIDE = "home_double_tap_hide"
 
         @Volatile
         private var instance: LauncherRepository? = null

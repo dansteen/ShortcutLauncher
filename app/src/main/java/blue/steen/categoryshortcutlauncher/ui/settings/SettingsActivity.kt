@@ -21,12 +21,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Accessibility
 import androidx.compose.material.icons.filled.BubbleChart
-import androidx.compose.material.icons.filled.ClearAll
 import androidx.compose.material.icons.filled.Gesture
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.KeyboardCommandKey
 import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Wallpaper
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
@@ -155,18 +155,6 @@ class SettingsActivity : ComponentActivity() {
                 startActivity(Intent(this@SettingsActivity, ArcActivity::class.java))
             }
 
-            SettingsRow(
-                icon = Icons.Filled.Accessibility,
-                title = "Accessibility service",
-                subtitle = if (keysEnabled) {
-                    "Enabled — global shortcuts are active"
-                } else {
-                    "Disabled — enable it so shortcuts work everywhere"
-                }
-            ) {
-                openAccessibilityServiceSettings(this@SettingsActivity)
-            }
-
             HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
 
             SettingsRow(
@@ -178,21 +166,6 @@ class SettingsActivity : ComponentActivity() {
             }
 
             SettingsRow(
-                icon = Icons.Filled.ClearAll,
-                title = "Clear new-app markers",
-                subtitle = "Remove the dots on recently installed apps"
-            ) {
-                lifecycleScope.launch {
-                    LauncherRepository.get(this@SettingsActivity).clearAllNewFlags()
-                    Toast.makeText(
-                        this@SettingsActivity,
-                        "New-app markers cleared",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                }
-            }
-
-            SettingsRow(
                 icon = Icons.Filled.KeyboardCommandKey,
                 title = "Physical keyboard",
                 subtitle = "System layouts, including Caps Lock as Escape"
@@ -201,11 +174,17 @@ class SettingsActivity : ComponentActivity() {
             }
 
             SettingsRow(
-                icon = Icons.Filled.Home,
-                title = "Change default launcher",
-                subtitle = "Shortcut firing requires being the default launcher"
+                icon = Icons.Filled.Tune,
+                title = "Settings",
+                subtitle = if (keysEnabled) {
+                    "Service status, defaults, and behavior toggles"
+                } else {
+                    "Accessibility service disabled — enable it here"
+                }
             ) {
-                LauncherUtils.changeDefaultLauncherInitiate(this@SettingsActivity)
+                startActivity(
+                    Intent(this@SettingsActivity, GeneralSettingsActivity::class.java)
+                )
             }
 
             if (version != null) {
