@@ -50,6 +50,16 @@ class LauncherRepository private constructor(context: Context) {
         homeIconSizeDp.value = size
     }
 
+    /** Section-rail icon cell size in dp. */
+    val homeRailIconSizeDp = kotlinx.coroutines.flow.MutableStateFlow(
+        prefs.getInt(PREF_RAIL_ICON_SIZE, 46)
+    )
+
+    fun setHomeRailIconSizeDp(size: Int) {
+        prefs.edit().putInt(PREF_RAIL_ICON_SIZE, size).apply()
+        homeRailIconSizeDp.value = size
+    }
+
     /** Intermittent Pinterest wallpapers (see [WallpaperRotation]). */
     data class WallpaperRotationConfig(
         val enabled: Boolean,
@@ -102,6 +112,11 @@ class LauncherRepository private constructor(context: Context) {
                 bumpCoverWallpaperVersion()
             }
         }
+        if (config.boardUrl.isBlank()) {
+            if (WallpaperRotation.mainFile(appContext).delete()) {
+                bumpMainWallpaperVersion()
+            }
+        }
         WallpaperRotation.syncSchedule(appContext, config)
     }
 
@@ -131,6 +146,28 @@ class LauncherRepository private constructor(context: Context) {
         prefs.edit().putInt(PREF_WP_COVER_VERSION, next).apply()
         coverWallpaperVersion.value = next
     }
+
+    /** Same, for the main-screen rotation image the launcher letterboxes. */
+    val mainWallpaperVersion = kotlinx.coroutines.flow.MutableStateFlow(
+        prefs.getInt(PREF_WP_MAIN_VERSION, 0)
+    )
+
+    fun bumpMainWallpaperVersion() {
+        val next = mainWallpaperVersion.value + 1
+        prefs.edit().putInt(PREF_WP_MAIN_VERSION, next).apply()
+        mainWallpaperVersion.value = next
+    }
+
+    /**
+     * The system-wallpaper id our rotation last set. When the current id
+     * differs, the user changed wallpaper elsewhere — the launcher then
+     * shows the system wallpaper instead of the rotation's fitted image.
+     */
+    var mainWallpaperSetId: Int
+        get() = prefs.getInt(PREF_WP_MAIN_SET_ID, -1)
+        set(value) {
+            prefs.edit().putInt(PREF_WP_MAIN_SET_ID, value).apply()
+        }
 
     @Synchronized
     fun start() {
@@ -236,6 +273,9 @@ class LauncherRepository private constructor(context: Context) {
     }
 
     suspend fun clearNewFlag(itemId: Long) = dao.clearNewFlag(itemId)
+
+    /** Dismisses every new-app dot at once. */
+    suspend fun clearAllNewFlags() = dao.clearAllNewFlags()
 
     suspend fun removeItem(itemId: Long) = dao.deleteItems(listOf(itemId))
 
@@ -344,6 +384,9 @@ class LauncherRepository private constructor(context: Context) {
         private const val PREF_WP_COVER_BOARD = "wp_rotation_cover_board"
         private const val PREF_WP_COVER_LAST = "wp_rotation_cover_last_url"
         private const val PREF_WP_COVER_VERSION = "wp_rotation_cover_version"
+        private const val PREF_WP_MAIN_VERSION = "wp_rotation_main_version"
+        private const val PREF_WP_MAIN_SET_ID = "wp_rotation_main_set_id"
+        private const val PREF_RAIL_ICON_SIZE = "home_rail_icon_size"
 
         @Volatile
         private var instance: LauncherRepository? = null

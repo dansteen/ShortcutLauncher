@@ -3,6 +3,7 @@ package blue.steen.categoryshortcutlauncher.ui.settings
 import android.content.Intent
 import android.os.Bundle
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.clickable
@@ -20,6 +21,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Accessibility
 import androidx.compose.material.icons.filled.BubbleChart
+import androidx.compose.material.icons.filled.ClearAll
 import androidx.compose.material.icons.filled.Gesture
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Keyboard
@@ -49,6 +51,9 @@ import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.lifecycleScope
+import blue.steen.categoryshortcutlauncher.data.LauncherRepository
+import kotlinx.coroutines.launch
 import blue.steen.categoryshortcutlauncher.console.ConsoleActivity
 import blue.steen.categoryshortcutlauncher.keys.KeyShortcutRepository
 import blue.steen.categoryshortcutlauncher.keys.KeyboardShortcutsActivity
@@ -170,6 +175,21 @@ class SettingsActivity : ComponentActivity() {
                 subtitle = "System picker and Pinterest rotation"
             ) {
                 startActivity(Intent(this@SettingsActivity, WallpaperActivity::class.java))
+            }
+
+            SettingsRow(
+                icon = Icons.Filled.ClearAll,
+                title = "Clear new-app markers",
+                subtitle = "Remove the dots on recently installed apps"
+            ) {
+                lifecycleScope.launch {
+                    LauncherRepository.get(this@SettingsActivity).clearAllNewFlags()
+                    Toast.makeText(
+                        this@SettingsActivity,
+                        "New-app markers cleared",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
             }
 
             SettingsRow(

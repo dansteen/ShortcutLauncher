@@ -45,6 +45,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
@@ -64,6 +69,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -80,6 +86,7 @@ import androidx.compose.ui.draganddrop.DragAndDropTarget
 import androidx.compose.ui.draganddrop.DragAndDropTransferData
 import androidx.compose.ui.draganddrop.mimeTypes
 import androidx.compose.ui.draganddrop.toAndroidDragEvent
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
@@ -98,7 +105,9 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.TextFieldValue
@@ -109,8 +118,11 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import android.graphics.BitmapFactory
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import blue.steen.categoryshortcutlauncher.data.IconPacks
 import blue.steen.categoryshortcutlauncher.data.ItemEntity
 import blue.steen.categoryshortcutlauncher.data.ItemKind
@@ -181,6 +193,23 @@ fun HomeScreen(viewModel: HomeViewModel, menuActions: HomeMenuActions) {
                     modifier = Modifier.fillMaxSize()
                 )
             }
+        } else {
+            // Main screen: the rotation image fitted to show as much of it
+            // as possible, over the system wallpaper (the same image
+            // center-cropped) filling the letterbox bars. Fit re-lays-out
+            // on orientation changes automatically.
+            val mainVersion by viewModel.mainWallpaperVersion.collectAsState()
+            val main by produceState<ImageBitmap?>(null, mainVersion) {
+                value = viewModel.mainRotationWallpaper()
+            }
+            main?.let {
+                Image(
+                    bitmap = it,
+                    contentDescription = null,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
         }
         Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
             if (edge == "top") RegionStrip(viewModel, horizontal = true)
@@ -224,7 +253,13 @@ private fun effectiveRegion(
 private fun RegionStrip(viewModel: HomeViewModel, horizontal: Boolean) {
     val regions by viewModel.regions.collectAsState()
     val selectedId by viewModel.selectedRegion.collectAsState()
+    val railDp by viewModel.railIconSizeDp.collectAsState()
     val shown = effectiveRegion(regions, selectedId)?.region?.id
+    // Hidden lives off the rail — it opens from the ⋮ menu instead.
+    val railRegions = remember(regions) {
+        regions.filter { it.region.kind != RegionKind.HIDDEN }
+    }
+    val listState = rememberLazyListState()
 
     Surface(
         shape = RoundedCornerShape(16.dp),
@@ -236,25 +271,63 @@ private fun RegionStrip(viewModel: HomeViewModel, horizontal: Boolean) {
             Modifier.padding(horizontal = 4.dp, vertical = 8.dp)
         }
     ) {
-        if (horizontal) {
-            LazyRow(
-                modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                items(regions, key = { it.region.id }) { regionUi ->
-                    RegionIconCell(regionUi, regionUi.region.id == shown, viewModel, horizontal)
+        Box {
+            if (horizontal) {
+                LazyRow(
+                    state = listState,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    items(railRegions, key = { it.region.id }) { regionUi ->
+                        RegionIconCell(
+                            regionUi, regionUi.region.id == shown, viewModel, horizontal, railDp
+                        )
+                    }
+                }
+            } else {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    items(railRegions, key = { it.region.id }) { regionUi ->
+                        RegionIconCell(
+                            regionUi, regionUi.region.id == shown, viewModel, horizontal, railDp
+                        )
+                    }
                 }
             }
-        } else {
-            LazyColumn(
-                modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                items(regions, key = { it.region.id }) { regionUi ->
-                    RegionIconCell(regionUi, regionUi.region.id == shown, viewModel, horizontal)
-                }
+            // More icons than fit: chevrons mark the scrollable ends.
+            val chevronTint = MaterialTheme.colorScheme.outline
+            if (listState.canScrollBackward) {
+                Icon(
+                    if (horizontal) {
+                        Icons.AutoMirrored.Filled.KeyboardArrowLeft
+                    } else {
+                        Icons.Filled.KeyboardArrowUp
+                    },
+                    contentDescription = null,
+                    tint = chevronTint,
+                    modifier = Modifier
+                        .align(if (horizontal) Alignment.CenterStart else Alignment.TopCenter)
+                        .size(16.dp)
+                )
+            }
+            if (listState.canScrollForward) {
+                Icon(
+                    if (horizontal) {
+                        Icons.AutoMirrored.Filled.KeyboardArrowRight
+                    } else {
+                        Icons.Filled.KeyboardArrowDown
+                    },
+                    contentDescription = null,
+                    tint = chevronTint,
+                    modifier = Modifier
+                        .align(if (horizontal) Alignment.CenterEnd else Alignment.BottomCenter)
+                        .size(16.dp)
+                )
             }
         }
     }
@@ -266,14 +339,20 @@ private fun RegionIconCell(
     regionUi: HomeViewModel.RegionUi,
     selected: Boolean,
     viewModel: HomeViewModel,
-    horizontal: Boolean
+    horizontal: Boolean,
+    railDp: Int
 ) {
     val region = regionUi.region
     var menu by remember { mutableStateOf(false) }
     var renameDialog by remember { mutableStateOf(false) }
     var iconDialog by remember { mutableStateOf(false) }
     var dropHighlight by remember { mutableStateOf(false) }
+    var reordering by remember { mutableStateOf(false) }
     val currentRegionId by rememberUpdatedState(region.id)
+    val currentRegion by rememberUpdatedState(region)
+    val haptics = LocalHapticFeedback.current
+    // One reorder step per cell-height of travel along the rail axis.
+    val stepPx = with(LocalDensity.current) { (railDp.dp + 2.dp).toPx() }
 
     val dropTarget = remember(region.id) {
         object : DragAndDropTarget {
@@ -307,7 +386,7 @@ private fun RegionIconCell(
     Box {
         Box(
             modifier = Modifier
-                .size(46.dp)
+                .size(railDp.dp)
                 .clip(CircleShape)
                 .background(
                     when {
@@ -318,24 +397,62 @@ private fun RegionIconCell(
                         else -> Color.Transparent
                     }
                 )
+                .then(if (reordering) Modifier.alpha(0.5f) else Modifier)
                 .dragAndDropTarget(
                     shouldStartDragAndDrop = { event ->
                         event.mimeTypes().contains(ClipDescription.MIMETYPE_TEXT_PLAIN)
                     },
                     target = dropTarget
                 )
-                .combinedClickable(
-                    onClick = { viewModel.selectRegion(region.id) },
-                    onLongClick = { menu = true }
-                ),
+                .clickable { viewModel.selectRegion(region.id) }
+                // Long-press picks the icon up: sliding along the rail
+                // reorders one step per cell crossed; releasing without
+                // having moved opens the region menu instead.
+                .pointerInput(region.id) {
+                    var travel = 0f
+                    var moves = 0
+                    detectDragGesturesAfterLongPress(
+                        onDragStart = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            reordering = true
+                            travel = 0f
+                            moves = 0
+                        },
+                        onDragEnd = {
+                            reordering = false
+                            if (moves == 0) menu = true
+                        },
+                        onDragCancel = { reordering = false },
+                        onDrag = { change, amount ->
+                            change.consume()
+                            if (currentRegion.kind != RegionKind.HIDDEN) {
+                                travel += if (horizontal) amount.x else amount.y
+                                while (travel > stepPx) {
+                                    viewModel.shiftRegion(currentRegion, up = false)
+                                    travel -= stepPx
+                                    moves++
+                                }
+                                while (travel < -stepPx) {
+                                    viewModel.shiftRegion(currentRegion, up = true)
+                                    travel += stepPx
+                                    moves++
+                                }
+                            }
+                        }
+                    )
+                },
             contentAlignment = Alignment.Center
         ) {
-            RegionIconGlyph(region.icon, imageSize = 28.dp, fontSize = 22.sp)
+            RegionIconGlyph(
+                region.icon,
+                imageSize = (railDp * 3 / 5).dp,
+                fontSize = (railDp * 45 / 100).sp
+            )
             if (region.icon == null) {
                 // No icon set: a lettered dot keeps the rail scannable.
                 Box(
                     modifier = Modifier
-                        .size(28.dp)
+                        .size((railDp * 3 / 5).dp)
                         .background(
                             MaterialTheme.colorScheme.secondaryContainer,
                             CircleShape
@@ -374,15 +491,7 @@ private fun RegionIconCell(
                     text = { Text("Edit icon") },
                     onClick = { menu = false; iconDialog = true }
                 )
-                if (region.kind != RegionKind.HIDDEN) {
-                    DropdownMenuItem(
-                        text = { Text(if (horizontal) "Move left" else "Move up") },
-                        onClick = { menu = false; viewModel.shiftRegion(region, up = true) }
-                    )
-                    DropdownMenuItem(
-                        text = { Text(if (horizontal) "Move right" else "Move down") },
-                        onClick = { menu = false; viewModel.shiftRegion(region, up = false) }
-                    )
+                if (viewModel.canDelete(region)) {
                     DropdownMenuItem(
                         text = { Text("Delete region") },
                         onClick = { menu = false; viewModel.deleteRegion(region) }
@@ -538,11 +647,15 @@ private fun SearchBar(
     val query by viewModel.query.collectAsState()
     val stripEdge by viewModel.stripEdge.collectAsState()
     var menuOpen by remember { mutableStateOf(false) }
-    var newRegionDialog by remember { mutableStateOf(false) }
-    var stripDialog by remember { mutableStateOf(false) }
+    var manageDialog by remember { mutableStateOf(false) }
     var resizeDialog by remember { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
     val focusTick by viewModel.searchFocusRequests.collectAsState()
+
+    // The field opts out of focus until the user actually touches it (or
+    // types on a hardware keyboard) — otherwise Compose hands it focus
+    // whenever the homescreen resumes.
+    var searchFocusable by remember { mutableStateOf(false) }
 
     // Only a tick that arrives WHILE this screen is up focuses the field
     // (hardware type-ahead). The counter itself persists in the view model,
@@ -550,8 +663,25 @@ private fun SearchBar(
     // return to the homescreen.
     var seenFocusTick by remember { mutableStateOf(focusTick) }
     LaunchedEffect(focusTick) {
-        if (focusTick > seenFocusTick) focusRequester.requestFocus()
+        if (focusTick > seenFocusTick) {
+            searchFocusable = true
+            focusRequester.requestFocus()
+        }
         seenFocusTick = focusTick
+    }
+
+    // Leaving the homescreen re-arms the guard, so coming back never
+    // restores focus to the field.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                searchFocusable = false
+                viewModel.setQuery("")
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     // Mirror the query into a TextFieldValue so externally-set text (type-ahead,
@@ -588,7 +718,19 @@ private fun SearchBar(
                 modifier = Modifier
                     .weight(1f)
                     .focusRequester(focusRequester)
+                    // Never the initial focus target: returning from an app
+                    // (or any recomposition) must not pop the keyboard. Only
+                    // a tap or hardware type-ahead focuses it.
+                    .focusProperties { canFocus = searchFocusable }
                     .onFocusChanged { viewModel.searchFocused = it.isFocused }
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                awaitPointerEvent()
+                                searchFocusable = true
+                            }
+                        }
+                    }
                     .onPreviewKeyEvent { event ->
                         // Tab jumps focus straight to the first visible icon
                         // instead of inserting a tab character.
@@ -634,12 +776,12 @@ private fun SearchBar(
                         onClick = { menuOpen = false; menuActions.onConsole() }
                     )
                     DropdownMenuItem(
-                        text = { Text("New region") },
-                        onClick = { menuOpen = false; newRegionDialog = true }
+                        text = { Text("Manage regions") },
+                        onClick = { menuOpen = false; manageDialog = true }
                     )
                     DropdownMenuItem(
-                        text = { Text("Section strip position") },
-                        onClick = { menuOpen = false; stripDialog = true }
+                        text = { Text("Hidden apps") },
+                        onClick = { menuOpen = false; viewModel.selectHiddenRegion() }
                     )
                     DropdownMenuItem(
                         text = { Text("Resize icons") },
@@ -658,33 +800,40 @@ private fun SearchBar(
         }
     }
 
-    if (newRegionDialog) {
-        TextInputDialog(
-            title = "New region",
-            confirmLabel = "Create",
-            onDismiss = { newRegionDialog = false },
-            onConfirm = { name ->
-                newRegionDialog = false
-                if (name.isNotBlank()) viewModel.createRegion(name.trim())
-            }
-        )
+    if (manageDialog) {
+        ManageRegionsDialog(viewModel = viewModel, onDismiss = { manageDialog = false })
     }
 
     if (resizeDialog) {
         val iconSizeDp by viewModel.iconSizeDp.collectAsState()
+        val railSizeDp by viewModel.railIconSizeDp.collectAsState()
         AlertDialog(
             onDismissRequest = { resizeDialog = false },
             title = { Text("Icon size") },
             text = {
                 Column {
                     Text(
-                        "$iconSizeDp dp — the grid behind updates live",
+                        "App icons \u2014 $iconSizeDp dp",
                         style = MaterialTheme.typography.bodyMedium
                     )
                     Slider(
                         value = iconSizeDp.toFloat(),
                         onValueChange = { viewModel.setIconSizeDp(it.toInt()) },
                         valueRange = 36f..96f
+                    )
+                    Text(
+                        "Section icons \u2014 $railSizeDp dp",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Slider(
+                        value = railSizeDp.toFloat(),
+                        onValueChange = { viewModel.setRailIconSizeDp(it.toInt()) },
+                        valueRange = 32f..72f
+                    )
+                    Text(
+                        "The screen behind updates live",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.outline
                     )
                 }
             },
@@ -694,46 +843,6 @@ private fun SearchBar(
         )
     }
 
-    if (stripDialog) {
-        AlertDialog(
-            onDismissRequest = { stripDialog = false },
-            title = { Text("Section strip position") },
-            text = {
-                Column {
-                    listOf(
-                        "left" to "Left",
-                        "right" to "Right",
-                        "top" to "Top",
-                        "bottom" to "Bottom"
-                    ).forEach { (value, label) ->
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    viewModel.setStripEdge(value)
-                                    stripDialog = false
-                                }
-                                .padding(vertical = 4.dp)
-                        ) {
-                            RadioButton(
-                                selected = stripEdge == value,
-                                onClick = {
-                                    viewModel.setStripEdge(value)
-                                    stripDialog = false
-                                }
-                            )
-                            Text(label, style = MaterialTheme.typography.bodyLarge)
-                        }
-                    }
-                }
-            },
-            confirmButton = {},
-            dismissButton = {
-                TextButton(onClick = { stripDialog = false }) { Text("Close") }
-            }
-        )
-    }
 }
 
 
@@ -1007,6 +1116,120 @@ private fun ItemCellMenu(item: ItemEntity, viewModel: HomeViewModel, onDismiss: 
                 }
         }
     }
+}
+
+/**
+ * Regions in one place: add, remove, and choose which edge the section
+ * rail sits on. Reordering happens on the rail itself (long-press an icon
+ * and slide).
+ */
+@Composable
+private fun ManageRegionsDialog(viewModel: HomeViewModel, onDismiss: () -> Unit) {
+    val regions by viewModel.allRegions.collectAsState()
+    val stripEdge by viewModel.stripEdge.collectAsState()
+    var newRegion by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf<RegionEntity?>(null) }
+
+    if (newRegion) {
+        TextInputDialog(
+            title = "New region",
+            confirmLabel = "Create",
+            onDismiss = { newRegion = false },
+            onConfirm = { name ->
+                newRegion = false
+                if (name.isNotBlank()) viewModel.createRegion(name.trim())
+            }
+        )
+        return
+    }
+
+    confirmDelete?.let { region ->
+        AlertDialog(
+            onDismissRequest = { confirmDelete = null },
+            title = { Text("Delete \"${region.label}\"?") },
+            text = { Text("Its apps move to Other.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    viewModel.deleteRegion(region)
+                    confirmDelete = null
+                }) { Text("Delete") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = null }) { Text("Cancel") }
+            }
+        )
+        return
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Manage regions") },
+        text = {
+            Column {
+                LazyColumn(modifier = Modifier.heightIn(max = 300.dp)) {
+                    items(regions, key = { it.id }) { region ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                        ) {
+                            RegionIconGlyph(region.icon, imageSize = 22.dp, fontSize = 18.sp)
+                            Text(
+                                region.label,
+                                style = MaterialTheme.typography.bodyLarge,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f).padding(start = 8.dp)
+                            )
+                            if (viewModel.canDelete(region)) {
+                                IconButton(onClick = { confirmDelete = region }) {
+                                    Icon(
+                                        Icons.Filled.Close,
+                                        contentDescription = "Delete ${region.label}"
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                TextButton(onClick = { newRegion = true }) { Text("+ New region") }
+
+                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                Text(
+                    "Section strip position",
+                    style = MaterialTheme.typography.titleSmall
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    listOf(
+                        "left" to "Left",
+                        "right" to "Right",
+                        "top" to "Top",
+                        "bottom" to "Bottom"
+                    ).forEach { (value, label) ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.clickable { viewModel.setStripEdge(value) }
+                        ) {
+                            RadioButton(
+                                selected = stripEdge == value,
+                                onClick = { viewModel.setStripEdge(value) }
+                            )
+                            Text(label, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                }
+                Text(
+                    "Reorder by long-pressing an icon on the strip and " +
+                        "sliding it along.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.outline,
+                    modifier = Modifier.padding(top = 8.dp)
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Done") }
+        }
+    )
 }
 
 /**

@@ -122,6 +122,22 @@ object WallpaperRotation {
     fun coverFile(context: Context): java.io.File =
         java.io.File(java.io.File(context.filesDir, "wallpapers"), "cover.png")
 
+    /** The main-screen rotation image, letterboxed by the launcher. */
+    fun mainFile(context: Context): java.io.File =
+        java.io.File(java.io.File(context.filesDir, "wallpapers"), "main.png")
+
+    private fun saveTo(file: java.io.File, bitmap: Bitmap) {
+        file.parentFile?.mkdirs()
+        val tmp = java.io.File(file.parentFile, "${file.name}.tmp")
+        tmp.outputStream().use {
+            bitmap.compress(Bitmap.CompressFormat.PNG, 95, it)
+        }
+        if (!tmp.renameTo(file)) {
+            tmp.copyTo(file, overwrite = true)
+            tmp.delete()
+        }
+    }
+
     /**
      * One rotation across the configured surfaces: the main board sets the
      * system wallpaper (what the launcher and lock screen show), and the
@@ -150,7 +166,13 @@ object WallpaperRotation {
             val manager = WallpaperManager.getInstance(context)
             val flags = WallpaperManager.FLAG_SYSTEM or
                 (if (config.applyToLock) WallpaperManager.FLAG_LOCK else 0)
-            manager.setBitmap(bitmap, null, true, flags)
+            val setId = manager.setBitmap(bitmap, null, true, flags)
+            // The launcher letterboxes this file itself (the system
+            // wallpaper is center-cropped); the recorded id tells it the
+            // rotation still owns the wallpaper.
+            saveTo(mainFile(context), bitmap)
+            repo.mainWallpaperSetId = setId
+            repo.bumpMainWallpaperVersion()
             repo.lastWallpaperUrl = pick
         }
 
@@ -166,16 +188,7 @@ object WallpaperRotation {
             }
             val pick = pickPin(board, repo.lastCoverWallpaperUrl)
             val bitmap = downloadBest(pick)
-            val file = coverFile(context)
-            file.parentFile?.mkdirs()
-            val tmp = java.io.File(file.parentFile, "cover.tmp")
-            tmp.outputStream().use {
-                bitmap.compress(Bitmap.CompressFormat.PNG, 95, it)
-            }
-            if (!tmp.renameTo(file)) {
-                tmp.copyTo(file, overwrite = true)
-                tmp.delete()
-            }
+            saveTo(coverFile(context), bitmap)
             repo.lastCoverWallpaperUrl = pick
             repo.bumpCoverWallpaperVersion()
         }

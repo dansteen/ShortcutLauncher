@@ -2,6 +2,7 @@ package blue.steen.categoryshortcutlauncher.ui.home
 
 import android.app.Application
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import blue.steen.categoryshortcutlauncher.data.ItemEntity
@@ -16,6 +17,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -90,6 +92,11 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setIconSizeDp(size: Int) = repo.setHomeIconSizeDp(size)
 
+    /** Section-rail icon cell size, in dp. */
+    val railIconSizeDp: StateFlow<Int> = repo.homeRailIconSizeDp
+
+    fun setRailIconSizeDp(size: Int) = repo.setHomeRailIconSizeDp(size)
+
     fun setRegionIcon(region: RegionEntity, icon: String?) {
         viewModelScope.launch { repo.setRegionIcon(region.id, icon) }
     }
@@ -99,6 +106,27 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
      * reloads its compact-screen background on it.
      */
     val coverWallpaperVersion: StateFlow<Int> = repo.coverWallpaperVersion
+
+    /** Same, for the main-screen rotation image. */
+    val mainWallpaperVersion: StateFlow<Int> = repo.mainWallpaperVersion
+
+    /**
+     * The rotation's main image, for the launcher to letterbox — but only
+     * while the rotation still owns the system wallpaper. If the user set
+     * a different wallpaper since (the ids no longer match), null: the
+     * system wallpaper alone should show.
+     */
+    suspend fun mainRotationWallpaper(): ImageBitmap? = withContext(Dispatchers.IO) {
+        val context = getApplication<Application>()
+        val file = WallpaperRotation.mainFile(context)
+        if (!file.exists()) return@withContext null
+        val manager = android.app.WallpaperManager.getInstance(context)
+        val currentId = runCatching {
+            manager.getWallpaperId(android.app.WallpaperManager.FLAG_SYSTEM)
+        }.getOrNull() ?: return@withContext null
+        if (currentId != repo.mainWallpaperSetId) return@withContext null
+        android.graphics.BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap()
+    }
 
     /** Bumped when hardware-keyboard type-ahead wants the search field focused. */
     val searchFocusRequests = MutableStateFlow(0)
@@ -195,4 +223,24 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun canRename(region: RegionEntity): Boolean = region.kind != RegionKind.HIDDEN
+
+    /** Hidden is structural and Other is the fallback bucket — neither deletes. */
+    fun canDelete(region: RegionEntity): Boolean =
+        region.kind != RegionKind.HIDDEN && region.categoryKey != "OTHER"
+
+    /** Opens the Hidden section in the icon area (it has no rail icon). */
+    fun selectHiddenRegion() {
+        viewModelScope.launch {
+            repo.observeRegions().first()
+                .firstOrNull { it.kind == RegionKind.HIDDEN }
+                ?.let { selectRegion(it.id) }
+        }
+    }
+
+    fun clearAllNewFlags() {
+        viewModelScope.launch {
+            repo.clearAllNewFlags()
+            _events.emit("New-app markers cleared")
+        }
+    }
 }
