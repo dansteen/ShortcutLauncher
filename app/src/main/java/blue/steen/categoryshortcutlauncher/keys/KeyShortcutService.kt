@@ -24,6 +24,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Process
+import android.provider.Settings
 import android.util.Log
 import android.view.Gravity
 import android.view.InputDevice
@@ -54,6 +55,46 @@ import kotlinx.coroutines.launch
  */
 private const val TAG = "KeyShortcutService"
 
+/**
+ * Opens system settings as close to this app's accessibility toggle as the
+ * device allows: the per-service detail page (API 30+), else the
+ * accessibility list scrolled to our service, else the plain list.
+ */
+fun openAccessibilityServiceSettings(context: Context) {
+    val component =
+        ComponentName(context, KeyShortcutService::class.java).flattenToString()
+    if (Build.VERSION.SDK_INT >= 30) {
+        try {
+            // The constant is @SystemApi, but the action itself is handled
+            // by the Settings app for third-party callers since API 30.
+            context.startActivity(
+                Intent("android.settings.ACCESSIBILITY_DETAILS_SETTINGS")
+                    .putExtra(Intent.EXTRA_COMPONENT_NAME, component)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+            return
+        } catch (e: Exception) {
+            // Not every OEM ships the details screen; fall through.
+        }
+    }
+    try {
+        // The fragment-args extras make AOSP-based settings highlight and
+        // scroll to our row; others just open the list.
+        val args = Bundle().apply { putString(":settings:fragment_args_key", component) }
+        context.startActivity(
+            Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                .putExtra(":settings:fragment_args_key", component)
+                .putExtra(":settings:show_fragment_args", args)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+    } catch (e: Exception) {
+        context.startActivity(
+            Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+    }
+}
+
 class KeyShortcutService : AccessibilityService() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -82,10 +123,10 @@ class KeyShortcutService : AccessibilityService() {
         override fun onInputDeviceChanged(deviceId: Int) = refreshKeyboardPresence()
     }
 
-    /** Lock/unlock transitions, to keep the floating icon off the keyguard. */
+    /** Lock/unlock transitions, to keep activation surfaces off the keyguard. */
     private val lockStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) =
-            updateFloatIconVisibility()
+            updateLockVisibility()
     }
 
     override fun onServiceConnected() {
@@ -143,6 +184,31 @@ class KeyShortcutService : AccessibilityService() {
         scope.launch {
             repo.arcArea.collect { applyArcArea(it) }
         }
+    }
+
+    // ------------------------------------------------------- screen metrics
+
+    /**
+     * The full display bounds. displayMetrics can exclude the gesture-nav
+     * band on some devices, which kept edge strips from reaching the
+     * bottom of the screen.
+     */
+    private val screenBounds: Rect
+        get() {
+            val windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+            return if (Build.VERSION.SDK_INT >= 30) {
+                windowManager.currentWindowMetrics.bounds
+            } else {
+                val metrics = resources.displayMetrics
+                Rect(0, 0, metrics.widthPixels, metrics.heightPixels)
+            }
+        }
+
+    /** Lets an overlay window be placed across the whole display, insets included. */
+    private fun WindowManager.LayoutParams.spanFullScreen() {
+        if (Build.VERSION.SDK_INT >= 30) fitInsetsTypes = 0
+        layoutInDisplayCutoutMode =
+            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
     }
 
     // ---------------------------------------------------- physical keyboard
@@ -342,14 +408,14 @@ class KeyShortcutService : AccessibilityService() {
     private fun arcStripAnchor(arcId: Long): PointF? {
         val config = lastArcArea ?: return null
         if (arcStrips.isEmpty()) return null
-        val metrics = resources.displayMetrics
+        val bounds = screenBounds
         // Sit the arc's own start distance in from the strip's edge, like
         // an edge drag would.
         val inset = (arcController?.arcsById?.get(arcId)?.startDistanceDp ?: 0) *
-            metrics.density
-        val y = metrics.heightPixels * config.positionPercent / 100f
+            resources.displayMetrics.density
+        val y = bounds.height() * config.positionPercent / 100f
         return if (config.rightEdge) {
-            PointF(metrics.widthPixels - inset, y)
+            PointF(bounds.width() - inset, y)
         } else {
             PointF(inset, y)
         }
@@ -451,6 +517,7 @@ class KeyShortcutService : AccessibilityService() {
         if (config.hideWithKeyboard && keyboardPresent) return
         if (config.rightEdge) addGestureStrip(windowManager, config, leftSide = false)
         if (config.leftEdge) addGestureStrip(windowManager, config, leftSide = true)
+        updateLockVisibility()
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -493,7 +560,7 @@ class KeyShortcutService : AccessibilityService() {
             }
         }
         val lengthPx = (config.lengthDp * density).toInt()
-        val screenHeight = resources.displayMetrics.heightPixels
+        val screenHeight = screenBounds.height()
         val params = WindowManager.LayoutParams(
             (config.thicknessDp * density).toInt(),
             lengthPx,
@@ -504,6 +571,7 @@ class KeyShortcutService : AccessibilityService() {
             gravity = Gravity.TOP or (if (leftSide) Gravity.START else Gravity.END)
             y = (screenHeight * config.positionPercent / 100 - lengthPx / 2)
                 .coerceIn(0, maxOf(0, screenHeight - lengthPx))
+            spanFullScreen()
         }
         try {
             windowManager.addView(strip, params)
@@ -573,13 +641,21 @@ class KeyShortcutService : AccessibilityService() {
         if (config.floatingIcon && !hideFloat) {
             addArcFloatIcon(windowManager, config, rootArcId)
         }
+        updateLockVisibility()
     }
 
-    /** The floating icon has no business being visible on the keyguard. */
-    private fun updateFloatIconVisibility() {
-        val locked = keyguardManager.isKeyguardLocked
-        Log.d(TAG, "float icon visibility: locked=$locked icon=${arcFloatIcon != null}")
-        arcFloatIcon?.visibility = if (locked) View.GONE else View.VISIBLE
+    /**
+     * No activation surface has any business being visible on the keyguard:
+     * the floating icon, the arc edge strips, and the gesture handles all
+     * hide while locked (and any open arc is dropped).
+     */
+    private fun updateLockVisibility() {
+        val visibility =
+            if (keyguardManager.isKeyguardLocked) View.GONE else View.VISIBLE
+        arcFloatIcon?.visibility = visibility
+        arcStrips.forEach { it.visibility = visibility }
+        gestureStrips.forEach { it.visibility = visibility }
+        if (visibility == View.GONE) arcController?.hide()
     }
 
     /**
@@ -610,7 +686,7 @@ class KeyShortcutService : AccessibilityService() {
             }
             alpha = config.floatAlphaPercent.coerceIn(5, 100) / 100f
         }
-        val metrics = resources.displayMetrics
+        val bounds = screenBounds
         val params = WindowManager.LayoutParams(
             size,
             size,
@@ -619,8 +695,9 @@ class KeyShortcutService : AccessibilityService() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = (metrics.widthPixels - size) * config.floatXPercent / 100
-            y = (metrics.heightPixels - size) * config.floatYPercent / 100
+            x = (bounds.width() - size) * config.floatXPercent / 100
+            y = (bounds.height() - size) * config.floatYPercent / 100
+            spanFullScreen()
         }
         var downX = 0f
         var downY = 0f
@@ -650,11 +727,11 @@ class KeyShortcutService : AccessibilityService() {
                 }
                 MotionEvent.ACTION_MOVE -> {
                     if (moveMode) {
-                        val m = resources.displayMetrics
+                        val b = screenBounds
                         params.x = (event.rawX - size / 2f).toInt()
-                            .coerceIn(0, maxOf(0, m.widthPixels - size))
+                            .coerceIn(0, maxOf(0, b.width() - size))
                         params.y = (event.rawY - size / 2f).toInt()
-                            .coerceIn(0, maxOf(0, m.heightPixels - size))
+                            .coerceIn(0, maxOf(0, b.height() - size))
                         runCatching { windowManager.updateViewLayout(icon, params) }
                     } else {
                         if (longPressArmed &&
@@ -700,7 +777,7 @@ class KeyShortcutService : AccessibilityService() {
             return
         }
         arcFloatIcon = icon
-        updateFloatIconVisibility()
+        updateLockVisibility()
     }
 
     /**
@@ -708,10 +785,10 @@ class KeyShortcutService : AccessibilityService() {
      * it survives rotation). Setting the config re-applies the overlays.
      */
     private fun saveFloatIconPosition(params: WindowManager.LayoutParams, size: Int) {
-        val metrics = resources.displayMetrics
-        val xPct = (params.x * 100f / maxOf(1, metrics.widthPixels - size))
+        val bounds = screenBounds
+        val xPct = (params.x * 100f / maxOf(1, bounds.width() - size))
             .roundToInt().coerceIn(0, 100)
-        val yPct = (params.y * 100f / maxOf(1, metrics.heightPixels - size))
+        val yPct = (params.y * 100f / maxOf(1, bounds.height() - size))
             .roundToInt().coerceIn(0, 100)
         val repo = KeyShortcutRepository.get(this)
         repo.setArcArea(
@@ -756,7 +833,7 @@ class KeyShortcutService : AccessibilityService() {
             }
         }
         val lengthPx = (config.lengthDp * density).toInt()
-        val screenHeight = resources.displayMetrics.heightPixels
+        val screenHeight = screenBounds.height()
         val params = WindowManager.LayoutParams(
             (config.thicknessDp * density).toInt(),
             lengthPx,
@@ -767,6 +844,7 @@ class KeyShortcutService : AccessibilityService() {
             gravity = Gravity.TOP or (if (leftSide) Gravity.START else Gravity.END)
             y = (screenHeight * config.positionPercent / 100 - lengthPx / 2)
                 .coerceIn(0, maxOf(0, screenHeight - lengthPx))
+            spanFullScreen()
         }
         try {
             windowManager.addView(strip, params)

@@ -11,8 +11,10 @@ import android.graphics.PointF
 import android.graphics.Rect
 import android.graphics.RectF
 import android.os.SystemClock
+import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
+import android.os.VibratorManager
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
@@ -66,8 +68,17 @@ class ArcOverlayController(
 
     private val windowManager =
         context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-    private val vibrator =
-        context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+
+    // VIBRATOR_SERVICE returns a dead stub on some modern devices (the
+    // Fold's ticks silently did nothing) — S+ wants the manager's default.
+    private val vibrator: Vibrator? =
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+            (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE)
+                as? VibratorManager)?.defaultVibrator
+        } else {
+            @Suppress("DEPRECATION")
+            context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+        }
     private val tickEffect: VibrationEffect =
         // Predefined TICK is crispest, but support is per-device; fall back
         // to a plain short buzz so the option never silently does nothing.
@@ -194,7 +205,18 @@ class ArcOverlayController(
     }
 
     private fun tick() {
-        runCatching { vibrator?.vibrate(tickEffect) }
+        runCatching {
+            if (android.os.Build.VERSION.SDK_INT >= 33) {
+                // Attributed as touch feedback — unattributed vibration from
+                // a background service gets suppressed on some OEMs.
+                vibrator?.vibrate(
+                    tickEffect,
+                    VibrationAttributes.createForUsage(VibrationAttributes.USAGE_TOUCH)
+                )
+            } else {
+                vibrator?.vibrate(tickEffect)
+            }
+        }
     }
 
     fun endDrag(fire: Boolean) {
@@ -242,7 +264,13 @@ class ArcOverlayController(
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             flags,
             PixelFormat.TRANSLUCENT
-        )
+        ).apply {
+            // Span the whole display so view coordinates match the raw
+            // screen coordinates the anchors and drags are given in.
+            if (android.os.Build.VERSION.SDK_INT >= 30) fitInsetsTypes = 0
+            layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
         try {
             windowManager.addView(v, params)
         } catch (e: Exception) {

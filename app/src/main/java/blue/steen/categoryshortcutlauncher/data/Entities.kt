@@ -32,7 +32,10 @@ data class RegionEntity(
     // user explicitly triggers "Optimize layout" — moving icons around never
     // reshuffles the layout on its own.
     @ColumnInfo(defaultValue = "2")
-    val widthUnits: Int = 2
+    val widthUnits: Int = 2,
+    // Optional emoji or "file:<name>" image (see ContextIcons), shown on the
+    // region's collapsed header (and small when expanded).
+    val icon: String? = null
 )
 
 @Entity(

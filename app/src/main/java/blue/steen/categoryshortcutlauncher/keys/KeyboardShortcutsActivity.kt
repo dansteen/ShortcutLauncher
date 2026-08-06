@@ -188,6 +188,7 @@ class KeyboardShortcutsActivity : ComponentActivity() {
         return remember(tick) { serviceEnabled() }
     }
 
+    @OptIn(ExperimentalLayoutApi::class)
     @Composable
     private fun ListScreen(
         repo: KeyShortcutRepository,
@@ -227,7 +228,7 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                         modifier = Modifier.weight(1f)
                     )
                     Button(onClick = {
-                        startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                        openAccessibilityServiceSettings(this@KeyboardShortcutsActivity)
                     }) { Text("Enable") }
                 }
             }
@@ -239,12 +240,11 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                 }
             }
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
+            // Wraps onto multiple lines — a sideways-scrolling chip row has
+            // no affordance on a phone.
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 FilterChip(
                     selected = selectedContext == null,
@@ -292,8 +292,6 @@ class KeyboardShortcutsActivity : ComponentActivity() {
                             editContext = contexts.firstOrNull { it.id == selectedContext }
                         }) { Text("Edit") }
                         TextButton(onClick = { repo.activateContext(selectedContext) }) { Text("Set active") }
-                    } else if (activeId != null) {
-                        TextButton(onClick = { repo.activateContext(null) }) { Text("Deactivate") }
                     }
                     Button(onClick = { onAdd(selectedContext) }) { Text("Add shortcut") }
                 }
@@ -479,6 +477,7 @@ class KeyboardShortcutsActivity : ComponentActivity() {
         }
     }
 
+    @OptIn(ExperimentalLayoutApi::class)
     @Composable
     private fun BindingEditorScreen(
         repo: KeyShortcutRepository,
@@ -791,15 +790,17 @@ class KeyboardShortcutsActivity : ComponentActivity() {
             }
 
             // Where the binding lives: global or inside a context.
-            Row(
+            FlowRow(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
                     .padding(bottom = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text("In:", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    "In:",
+                    style = MaterialTheme.typography.titleSmall,
+                    modifier = Modifier.align(Alignment.CenterVertically)
+                )
                 FilterChip(
                     selected = editorContextId == null,
                     onClick = { editorContextId = null },

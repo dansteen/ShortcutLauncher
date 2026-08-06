@@ -149,6 +149,15 @@ class LauncherRepository private constructor(context: Context) {
 
     suspend fun renameRegion(regionId: Long, label: String) = dao.renameRegion(regionId, label)
 
+    /** Sets (or clears) a region's icon; a replaced image loses its backing file. */
+    suspend fun setRegionIcon(regionId: Long, icon: String?) {
+        val old = dao.getRegionIcon(regionId)
+        if (old != icon) {
+            blue.steen.categoryshortcutlauncher.keys.ContextIcons.delete(appContext, old)
+        }
+        dao.setRegionIcon(regionId, icon)
+    }
+
     suspend fun deleteEmptyCustomRegion(regionId: Long) = dao.deleteEmptyCustomRegion(regionId)
 
     /**

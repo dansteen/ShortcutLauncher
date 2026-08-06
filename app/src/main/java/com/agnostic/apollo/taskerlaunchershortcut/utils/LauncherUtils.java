@@ -24,15 +24,27 @@ public class LauncherUtils {
         if (context == null)
             return;
 
-        PackageManager packageManager = context.getPackageManager();
-        ComponentName componentName = new ComponentName(context.getApplicationContext(), FakeLauncherHome.class);
-        packageManager.setComponentEnabledSetting(componentName, PackageManager.COMPONENT_ENABLED_STATE_ENABLED, PackageManager.DONT_KILL_APP);
-
-        Intent intent = new Intent(Intent.ACTION_MAIN);
-        intent.addCategory(Intent.CATEGORY_HOME);
-        context.startActivity(intent);
-
-        packageManager.setComponentEnabledSetting(componentName, PackageManager.COMPONENT_ENABLED_STATE_DISABLED, PackageManager.DONT_KILL_APP);
+        // The old fake-home trick (enable a second HOME activity so firing
+        // the HOME intent forces a chooser) no longer works on modern
+        // Android — the system just opens the current default launcher.
+        // Ask for the HOME role instead; if we already hold it (or the
+        // request can't be shown), open the default-home settings screen.
+        RoleManager roleManager = (RoleManager) context.getSystemService(ROLE_SERVICE);
+        if (roleManager != null && roleManager.isRoleAvailable(RoleManager.ROLE_HOME)
+                && !roleManager.isRoleHeld(RoleManager.ROLE_HOME)) {
+            try {
+                context.startActivityForResult(
+                        roleManager.createRequestRoleIntent(RoleManager.ROLE_HOME), 4001);
+                return;
+            } catch (Exception ignored) {
+                // Fall through to the settings screen.
+            }
+        }
+        try {
+            context.startActivity(new Intent(android.provider.Settings.ACTION_HOME_SETTINGS));
+        } catch (Exception e) {
+            context.startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS));
+        }
     }
 
     public static boolean isMyAppLauncherDefault(Context context) {

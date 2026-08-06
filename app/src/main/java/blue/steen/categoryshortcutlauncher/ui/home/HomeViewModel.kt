@@ -57,6 +57,20 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         query.value = q
     }
 
+    /**
+     * The accordion's single expanded region (null = all collapsed).
+     * Session state only — a fresh homescreen starts fully collapsed.
+     */
+    val expandedRegion = MutableStateFlow<Long?>(null)
+
+    fun toggleRegion(regionId: Long) {
+        expandedRegion.value = if (expandedRegion.value == regionId) null else regionId
+    }
+
+    fun setRegionIcon(region: RegionEntity, icon: String?) {
+        viewModelScope.launch { repo.setRegionIcon(region.id, icon) }
+    }
+
     /** Bumped when hardware-keyboard type-ahead wants the search field focused. */
     val searchFocusRequests = MutableStateFlow(0)
 
@@ -144,13 +158,6 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
     fun moveRegionBefore(draggedRegionId: Long, targetRegionId: Long) {
         viewModelScope.launch { repo.moveRegionBefore(draggedRegionId, targetRegionId) }
-    }
-
-    fun repackLayout() {
-        viewModelScope.launch {
-            repo.repackLayout()
-            _events.emit("Layout re-packed")
-        }
     }
 
     fun canRename(region: RegionEntity): Boolean = region.kind != RegionKind.HIDDEN

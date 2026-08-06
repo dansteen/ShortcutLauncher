@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -93,13 +94,19 @@ class GestureAreaActivity : ComponentActivity() {
             repo.setGestureArea(new)
         }
 
-        Column(
+        // One scrollable list: on a phone the config alone can fill the
+        // screen, so the whole page scrolls rather than pinning the gesture
+        // library into whatever height is left.
+        LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
-                .padding(16.dp)
+                .padding(horizontal = 16.dp),
+            contentPadding = PaddingValues(vertical = 16.dp)
         ) {
-            Text("Gesture area", style = MaterialTheme.typography.titleLarge)
+            item(key = "config") {
+                Column {
+                    Text("Gesture area", style = MaterialTheme.typography.titleLarge)
             Text(
                 "Drags starting on an edge handle draw a gesture. Changes " +
                     "apply immediately — watch the screen edges.",
@@ -185,59 +192,60 @@ class GestureAreaActivity : ComponentActivity() {
                 modifier = Modifier.padding(top = 4.dp)
             )
 
-            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column {
-                    Text("Gestures", style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        "Reusable glyphs — apply one to any shortcut; the same " +
-                            "glyph can do different things per context.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.outline
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Gestures", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                "Reusable glyphs — apply one to any shortcut; the same " +
+                                    "glyph can do different things per context.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.outline
+                            )
+                        }
+                        Button(onClick = { creating = true }) { Text("New gesture") }
+                    }
                 }
-                Button(onClick = { creating = true }) { Text("New gesture") }
             }
 
             if (gestures.isEmpty()) {
-                Text(
-                    "No gestures yet.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.outline,
-                    modifier = Modifier.padding(top = 16.dp)
-                )
+                item(key = "empty") {
+                    Text(
+                        "No gestures yet.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.outline,
+                        modifier = Modifier.padding(top = 16.dp)
+                    )
+                }
             } else {
-                LazyColumn(modifier = Modifier.weight(1f).padding(top = 8.dp)) {
-                    items(gestures, key = { it.id }) { g ->
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { editing = g }
-                                .padding(vertical = 8.dp)
-                        ) {
-                            GestureThumbnail(g.stroke, size = 40.dp)
-                            Spacer(modifier = Modifier.width(16.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(g.name, style = MaterialTheme.typography.bodyLarge)
-                                val users = bindings.filter { it.gestureId == g.id }
-                                Text(
-                                    if (users.isEmpty()) "Not applied to any shortcut"
-                                    else users.joinToString { shortcutLabel(it) },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.outline,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            IconButton(onClick = { scope.launch { repo.deleteGesture(g.id) } }) {
-                                Icon(Icons.Filled.Close, contentDescription = "Delete gesture")
-                            }
+                items(gestures, key = { it.id }) { g ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { editing = g }
+                            .padding(vertical = 8.dp)
+                    ) {
+                        GestureThumbnail(g.stroke, size = 40.dp)
+                        Spacer(modifier = Modifier.width(16.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(g.name, style = MaterialTheme.typography.bodyLarge)
+                            val users = bindings.filter { it.gestureId == g.id }
+                            Text(
+                                if (users.isEmpty()) "Not applied to any shortcut"
+                                else users.joinToString { shortcutLabel(it) },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.outline,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        IconButton(onClick = { scope.launch { repo.deleteGesture(g.id) } }) {
+                            Icon(Icons.Filled.Close, contentDescription = "Delete gesture")
                         }
                     }
                 }

@@ -20,7 +20,7 @@ import blue.steen.categoryshortcutlauncher.keys.KeyDao
         KeyBindingEntity::class, BindingActionEntity::class, GestureEntity::class,
         ArcEntity::class, ArcItemEntity::class
     ],
-    version = 15,
+    version = 16,
     exportSchema = false
 )
 abstract class LauncherDatabase : RoomDatabase() {
@@ -456,6 +456,14 @@ abstract class LauncherDatabase : RoomDatabase() {
             }
         }
 
+        // Homescreen regions gain an optional icon (emoji or "file:<name>"),
+        // shown on the collapsed region header.
+        private val MIGRATION_15_16 = object : Migration(15, 16) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE regions ADD COLUMN icon TEXT")
+            }
+        }
+
         @Volatile
         private var instance: LauncherDatabase? = null
 
@@ -469,7 +477,7 @@ abstract class LauncherDatabase : RoomDatabase() {
                     MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5,
                     MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9,
                     MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13,
-                    MIGRATION_13_14, MIGRATION_14_15
+                    MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16
                 )
                     .build().also { instance = it }
             }

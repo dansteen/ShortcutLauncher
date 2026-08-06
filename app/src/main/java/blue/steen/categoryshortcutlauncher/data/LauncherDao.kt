@@ -30,6 +30,12 @@ interface LauncherDao {
     @Query("UPDATE regions SET label = :label WHERE id = :id")
     suspend fun renameRegion(id: Long, label: String)
 
+    @Query("UPDATE regions SET icon = :icon WHERE id = :id")
+    suspend fun setRegionIcon(id: Long, icon: String?)
+
+    @Query("SELECT icon FROM regions WHERE id = :id")
+    suspend fun getRegionIcon(id: Long): String?
+
     @Query("DELETE FROM regions WHERE id = :id AND kind = 'CUSTOM' AND NOT EXISTS (SELECT 1 FROM items WHERE regionId = :id)")
     suspend fun deleteEmptyCustomRegion(id: Long)
 

@@ -52,6 +52,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import blue.steen.categoryshortcutlauncher.console.ConsoleActivity
 import blue.steen.categoryshortcutlauncher.keys.KeyShortcutRepository
 import blue.steen.categoryshortcutlauncher.keys.KeyboardShortcutsActivity
+import blue.steen.categoryshortcutlauncher.keys.openAccessibilityServiceSettings
 import blue.steen.categoryshortcutlauncher.ui.SettingsTheme
 import com.agnostic.apollo.taskerlaunchershortcut.utils.LauncherUtils
 
@@ -158,7 +159,7 @@ class SettingsActivity : ComponentActivity() {
                     "Disabled — enable it so shortcuts work everywhere"
                 }
             ) {
-                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                openAccessibilityServiceSettings(this@SettingsActivity)
             }
 
             HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
