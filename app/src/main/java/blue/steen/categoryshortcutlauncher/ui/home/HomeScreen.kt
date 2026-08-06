@@ -137,7 +137,7 @@ import kotlinx.coroutines.withContext
 /** Extra top-level actions provided by the host activity. */
 data class HomeMenuActions(
     val onChangeLauncher: () -> Unit,
-    val onKeyboardShortcuts: () -> Unit,
+    val onSettings: () -> Unit,
     val onConsole: () -> Unit
 )
 
@@ -788,8 +788,8 @@ private fun SearchBar(
                         onClick = { menuOpen = false; resizeDialog = true }
                     )
                     DropdownMenuItem(
-                        text = { Text("Shortcuts") },
-                        onClick = { menuOpen = false; menuActions.onKeyboardShortcuts() }
+                        text = { Text("Settings") },
+                        onClick = { menuOpen = false; menuActions.onSettings() }
                     )
                     DropdownMenuItem(
                         text = { Text("Change default launcher") },

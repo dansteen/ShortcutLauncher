@@ -347,6 +347,18 @@ class ArcOverlayController(
         }
         private val icons = HashMap<Long, Bitmap>()
         private val emojiIcons = HashMap<Long, String>()
+
+        /** Shortcut-name badges for pills wearing an app-icon fallback. */
+        private val iconBadges = HashMap<Long, String>()
+        private val badgeBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xE0202020.toInt()
+        }
+        private val badgeTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFFFFFFFF.toInt()
+            textSize = 7 * density
+            textAlign = Paint.Align.CENTER
+        }
+        private val badgeRect = RectF()
         private val point = PointF()
         private val iconRect = RectF()
         private val sectorPath = Path()
@@ -376,6 +388,7 @@ class ArcOverlayController(
             scope.launch(Dispatchers.IO) {
                 val bitmaps = HashMap<Long, Bitmap>()
                 val emojis = HashMap<Long, String>()
+                val badges = HashMap<Long, String>()
                 val inventory = LauncherRepository.get(context).inventory
                 for (slot in slots) {
                     val spec = slot.icon
@@ -389,14 +402,31 @@ class ArcOverlayController(
                         continue
                     }
                     val action = slot.actions.firstOrNull() ?: continue
-                    if (action.actionType != KeyActionType.LAUNCH) continue
-                    val pkg = action.targetPackage ?: continue
-                    val cls = action.targetClass ?: continue
-                    try {
-                        inventory.appIcon(pkg, cls)?.asAndroidBitmap()
-                            ?.let { bitmaps[slot.id] = it }
-                    } catch (e: Exception) {
-                        // Missing app: the pill falls back to its label.
+                    if (action.actionType == KeyActionType.LAUNCH) {
+                        val pkg = action.targetPackage ?: continue
+                        val cls = action.targetClass ?: continue
+                        try {
+                            inventory.appIcon(pkg, cls)?.asAndroidBitmap()
+                                ?.let { bitmaps[slot.id] = it }
+                        } catch (e: Exception) {
+                            // Missing app: the pill falls back to its label.
+                        }
+                    } else if (action.actionType == KeyActionType.APP_SHORTCUT) {
+                        // The shortcut's own icon when the system shares it,
+                        // else the app's icon badged with the shortcut name.
+                        val (pkg, shortcutId) =
+                            ShortcutIcons.targetOf(action) ?: continue
+                        val resolved = ShortcutIcons.resolve(context, pkg, shortcutId)
+                        val own = resolved.icon
+                        if (own != null) {
+                            bitmaps[slot.id] = own
+                        } else {
+                            ShortcutIcons.appIcon(context, pkg)?.let {
+                                bitmaps[slot.id] = it
+                                (resolved.label ?: ShortcutIcons.badgeName(action))
+                                    ?.let { name -> badges[slot.id] = name }
+                            }
+                        }
                     }
                 }
                 withContext(Dispatchers.Main) {
@@ -404,6 +434,8 @@ class ArcOverlayController(
                     icons.putAll(bitmaps)
                     emojiIcons.clear()
                     emojiIcons.putAll(emojis)
+                    iconBadges.clear()
+                    iconBadges.putAll(badges)
                     invalidate()
                 }
             }
@@ -448,6 +480,25 @@ class ArcOverlayController(
                             point.x + iconHalf, point.y + iconHalf - 6 * density
                         )
                         canvas.drawBitmap(icon, null, iconRect, null)
+                        // App-icon fallback for a deep shortcut: a small
+                        // badge naming the shortcut rides the icon's edge.
+                        iconBadges[item.id]?.let { badge ->
+                            val text =
+                                if (badge.length <= 8) badge else badge.take(7) + "…"
+                            val halfWidth =
+                                badgeTextPaint.measureText(text) / 2 + 3 * density
+                            val centerY = iconRect.bottom - 2 * density
+                            badgeRect.set(
+                                point.x - halfWidth, centerY - 4.5f * density,
+                                point.x + halfWidth, centerY + 4.5f * density
+                            )
+                            canvas.drawRoundRect(
+                                badgeRect, 4.5f * density, 4.5f * density, badgeBgPaint
+                            )
+                            canvas.drawText(
+                                text, point.x, centerY + 2.5f * density, badgeTextPaint
+                            )
+                        }
                         canvas.drawText(
                             ellipsize(item.label), point.x,
                             point.y + pillRadiusPx - 10 * density, textPaint

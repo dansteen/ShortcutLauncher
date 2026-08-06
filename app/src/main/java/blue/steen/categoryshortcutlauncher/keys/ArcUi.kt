@@ -320,6 +320,29 @@ private fun ArcSlotIcon(
                 ArcSlotFallbackLabel(display.label)
             }
         }
+        first?.actionType == KeyActionType.APP_SHORTCUT &&
+            ShortcutIcons.targetOf(first) != null -> {
+            val target = ShortcutIcons.targetOf(first)!!
+            val bmp by produceState<ImageBitmap?>(
+                null, first.targetPackage, first.argument
+            ) {
+                value = withContext(Dispatchers.IO) {
+                    (ShortcutIcons.resolve(context, target.first, target.second).icon
+                        ?: ShortcutIcons.appIcon(context, target.first))
+                        ?.asImageBitmap()
+                }
+            }
+            val icon = bmp
+            if (icon != null) {
+                Image(
+                    bitmap = icon,
+                    contentDescription = display.label,
+                    modifier = Modifier.size(iconSize)
+                )
+            } else if (labelFallback) {
+                ArcSlotFallbackLabel(display.label)
+            }
+        }
         first != null -> {
             val vector = ActionCatalog.defFor(first.actionType)?.icon
             if (vector != null) {
