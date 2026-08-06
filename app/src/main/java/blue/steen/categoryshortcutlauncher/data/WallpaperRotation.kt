@@ -67,47 +67,95 @@ object WallpaperRotation {
             .toList()
     }
 
+    /** The launcher-rendered wallpaper for the cover/compact screen. */
+    fun coverFile(context: Context): java.io.File =
+        java.io.File(java.io.File(context.filesDir, "wallpapers"), "cover.png")
+
     /**
-     * One rotation: pick, download, set. Returns the chosen image URL;
-     * throws with a human-readable message on failure. Runs regardless of
-     * the enabled flag so "Rotate now" always works.
+     * One rotation across the configured surfaces: the main board sets the
+     * system wallpaper (what the launcher and lock screen show), and the
+     * cover board — Android has only one system wallpaper — is rendered to
+     * a file the launcher draws itself on compact screens. Throws with a
+     * human-readable message when nothing could be rotated. Runs regardless
+     * of the enabled flag so "Rotate now" always works.
      */
     fun rotate(context: Context): String {
         val repo = LauncherRepository.get(context)
-        val config = repo.wallpaperRotation.value
-        if (config.boardUrl.isBlank()) {
+        var config = repo.wallpaperRotation.value
+        if (config.boardUrl.isBlank() && config.coverBoardUrl.isBlank()) {
             throw IllegalStateException("no Pinterest board configured")
         }
-        var board = config.boardPath
-        if (board.isBlank()) {
-            board = resolveBoardPath(config.boardUrl)
-                ?: throw IllegalStateException("couldn't find a board at that link")
-            repo.setWallpaperRotation(config.copy(boardPath = board))
+
+        if (config.boardUrl.isNotBlank()) {
+            var board = config.boardPath
+            if (board.isBlank()) {
+                board = resolveBoardPath(config.boardUrl)
+                    ?: throw IllegalStateException("couldn't find a board at that link")
+                config = config.copy(boardPath = board)
+                repo.setWallpaperRotation(config)
+            }
+            val pick = pickPin(board, repo.lastWallpaperUrl)
+            val bitmap = downloadBest(pick)
+            val manager = WallpaperManager.getInstance(context)
+            val flags = WallpaperManager.FLAG_SYSTEM or
+                (if (config.applyToLock) WallpaperManager.FLAG_LOCK else 0)
+            manager.setBitmap(bitmap, null, true, flags)
+            repo.lastWallpaperUrl = pick
         }
-        val pins = fetchPinImageUrls(board)
+
+        if (config.coverBoardUrl.isNotBlank()) {
+            var board = config.coverBoardPath
+            if (board.isBlank()) {
+                board = resolveBoardPath(config.coverBoardUrl)
+                    ?: throw IllegalStateException(
+                        "couldn't find a board at the cover-screen link"
+                    )
+                config = config.copy(coverBoardPath = board)
+                repo.setWallpaperRotation(config)
+            }
+            val pick = pickPin(board, repo.lastCoverWallpaperUrl)
+            val bitmap = downloadBest(pick)
+            val file = coverFile(context)
+            file.parentFile?.mkdirs()
+            val tmp = java.io.File(file.parentFile, "cover.tmp")
+            tmp.outputStream().use {
+                bitmap.compress(Bitmap.CompressFormat.PNG, 95, it)
+            }
+            if (!tmp.renameTo(file)) {
+                tmp.copyTo(file, overwrite = true)
+                tmp.delete()
+            }
+            repo.lastCoverWallpaperUrl = pick
+            repo.bumpCoverWallpaperVersion()
+        }
+
+        return "ok"
+    }
+
+    private fun pickPin(boardPath: String, avoid: String?): String {
+        val pins = fetchPinImageUrls(boardPath)
         if (pins.isEmpty()) {
             throw IllegalStateException("the board's feed has no pins")
         }
-        val last = repo.lastWallpaperUrl
-        val pick = pins.filterNot { it == last }.ifEmpty { pins }.random()
-        // The feed carries thumbnails; prefer the original upload, then a
-        // large render, then whatever the feed had.
-        val bitmap = downloadBitmap(resized(pick, "originals"))
+        return pins.filterNot { it == avoid }.ifEmpty { pins }.random()
+    }
+
+    /**
+     * The feed carries thumbnails; prefer the original upload, then a
+     * large render, then whatever the feed had.
+     */
+    private fun downloadBest(pick: String): Bitmap =
+        downloadBitmap(resized(pick, "originals"))
             ?: downloadBitmap(resized(pick, "736x"))
             ?: downloadBitmap(pick)
             ?: throw IllegalStateException("couldn't download the image")
-        val manager = WallpaperManager.getInstance(context)
-        val flags = WallpaperManager.FLAG_SYSTEM or
-            (if (config.applyToLock) WallpaperManager.FLAG_LOCK else 0)
-        manager.setBitmap(bitmap, null, true, flags)
-        repo.lastWallpaperUrl = pick
-        return pick
-    }
 
     /** Keeps the periodic job in step with the config. */
     fun syncSchedule(context: Context, config: LauncherRepository.WallpaperRotationConfig) {
         val workManager = WorkManager.getInstance(context)
-        if (!config.enabled || config.boardUrl.isBlank()) {
+        if (!config.enabled ||
+            (config.boardUrl.isBlank() && config.coverBoardUrl.isBlank())
+        ) {
             workManager.cancelUniqueWork(WORK_NAME)
             return
         }

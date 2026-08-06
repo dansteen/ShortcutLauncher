@@ -166,10 +166,10 @@ class SettingsActivity : ComponentActivity() {
 
             SettingsRow(
                 icon = Icons.Filled.Wallpaper,
-                title = "Set wallpaper",
-                subtitle = "The homescreen shows the system wallpaper"
+                title = "Wallpaper",
+                subtitle = "System picker and Pinterest rotation"
             ) {
-                LauncherUtils.openWallpaperPicker(this@SettingsActivity)
+                startActivity(Intent(this@SettingsActivity, WallpaperActivity::class.java))
             }
 
             SettingsRow(

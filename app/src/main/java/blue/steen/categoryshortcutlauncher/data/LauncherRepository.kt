@@ -57,6 +57,9 @@ class LauncherRepository private constructor(context: Context) {
         val boardUrl: String,
         /** Resolved "/user/board" path; blank until first resolution. */
         val boardPath: String,
+        /** Separate source for the cover/compact screen of dual-screen devices. */
+        val coverBoardUrl: String,
+        val coverBoardPath: String,
         val intervalMinutes: Int,
         val applyToLock: Boolean,
         val wifiOnly: Boolean
@@ -67,31 +70,67 @@ class LauncherRepository private constructor(context: Context) {
             enabled = prefs.getBoolean(PREF_WP_ENABLED, false),
             boardUrl = prefs.getString(PREF_WP_URL, "") ?: "",
             boardPath = prefs.getString(PREF_WP_BOARD, "") ?: "",
+            coverBoardUrl = prefs.getString(PREF_WP_COVER_URL, "") ?: "",
+            coverBoardPath = prefs.getString(PREF_WP_COVER_BOARD, "") ?: "",
             intervalMinutes = prefs.getInt(PREF_WP_INTERVAL, 360),
             applyToLock = prefs.getBoolean(PREF_WP_LOCK, false),
             wifiOnly = prefs.getBoolean(PREF_WP_WIFI, true)
         )
     )
 
-    fun setWallpaperRotation(config: WallpaperRotationConfig) {
+    fun setWallpaperRotation(raw: WallpaperRotationConfig) {
+        // A cleared link clears its resolved board too.
+        val config = raw.copy(
+            boardPath = if (raw.boardUrl.isBlank()) "" else raw.boardPath,
+            coverBoardPath = if (raw.coverBoardUrl.isBlank()) "" else raw.coverBoardPath
+        )
         prefs.edit()
             .putBoolean(PREF_WP_ENABLED, config.enabled)
             .putString(PREF_WP_URL, config.boardUrl)
             .putString(PREF_WP_BOARD, config.boardPath)
+            .putString(PREF_WP_COVER_URL, config.coverBoardUrl)
+            .putString(PREF_WP_COVER_BOARD, config.coverBoardPath)
             .putInt(PREF_WP_INTERVAL, config.intervalMinutes)
             .putBoolean(PREF_WP_LOCK, config.applyToLock)
             .putBoolean(PREF_WP_WIFI, config.wifiOnly)
             .apply()
         wallpaperRotation.value = config
+        if (config.coverBoardUrl.isBlank()) {
+            // Cover source removed: drop the rendered file so the compact
+            // screen goes back to the system wallpaper.
+            if (WallpaperRotation.coverFile(appContext).delete()) {
+                bumpCoverWallpaperVersion()
+            }
+        }
         WallpaperRotation.syncSchedule(appContext, config)
     }
 
-    /** The pin last used, to avoid an immediate repeat. */
+    /** The pin last used per surface, to avoid an immediate repeat. */
     var lastWallpaperUrl: String?
         get() = prefs.getString(PREF_WP_LAST, null)
         set(value) {
             prefs.edit().putString(PREF_WP_LAST, value).apply()
         }
+
+    var lastCoverWallpaperUrl: String?
+        get() = prefs.getString(PREF_WP_COVER_LAST, null)
+        set(value) {
+            prefs.edit().putString(PREF_WP_COVER_LAST, value).apply()
+        }
+
+    /**
+     * Bumped whenever the cover-screen wallpaper file is rewritten, so the
+     * homescreen reloads it (the file name never changes).
+     */
+    val coverWallpaperVersion = kotlinx.coroutines.flow.MutableStateFlow(
+        prefs.getInt(PREF_WP_COVER_VERSION, 0)
+    )
+
+    fun bumpCoverWallpaperVersion() {
+        val next = coverWallpaperVersion.value + 1
+        prefs.edit().putInt(PREF_WP_COVER_VERSION, next).apply()
+        coverWallpaperVersion.value = next
+    }
 
     @Synchronized
     fun start() {
@@ -301,6 +340,10 @@ class LauncherRepository private constructor(context: Context) {
         private const val PREF_WP_LOCK = "wp_rotation_lock"
         private const val PREF_WP_WIFI = "wp_rotation_wifi_only"
         private const val PREF_WP_LAST = "wp_rotation_last_url"
+        private const val PREF_WP_COVER_URL = "wp_rotation_cover_url"
+        private const val PREF_WP_COVER_BOARD = "wp_rotation_cover_board"
+        private const val PREF_WP_COVER_LAST = "wp_rotation_cover_last_url"
+        private const val PREF_WP_COVER_VERSION = "wp_rotation_cover_version"
 
         @Volatile
         private var instance: LauncherRepository? = null

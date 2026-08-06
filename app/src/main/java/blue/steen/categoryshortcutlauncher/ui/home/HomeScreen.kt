@@ -108,11 +108,15 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.graphics.BitmapFactory
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import blue.steen.categoryshortcutlauncher.data.IconPacks
 import blue.steen.categoryshortcutlauncher.data.ItemEntity
 import blue.steen.categoryshortcutlauncher.data.ItemKind
 import blue.steen.categoryshortcutlauncher.data.RegionEntity
 import blue.steen.categoryshortcutlauncher.data.RegionKind
+import blue.steen.categoryshortcutlauncher.data.WallpaperRotation
 import blue.steen.categoryshortcutlauncher.keys.ContextIcons
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -122,8 +126,7 @@ import kotlinx.coroutines.withContext
 data class HomeMenuActions(
     val onChangeLauncher: () -> Unit,
     val onKeyboardShortcuts: () -> Unit,
-    val onConsole: () -> Unit,
-    val onSetWallpaper: () -> Unit
+    val onConsole: () -> Unit
 )
 
 private const val CLIP_ITEM = "launcher-item"
@@ -151,6 +154,34 @@ fun HomeScreen(viewModel: HomeViewModel, menuActions: HomeMenuActions) {
     LauncherTheme {
         val firstIconFocus = remember { FocusRequester() }
         val edge by viewModel.stripEdge.collectAsState()
+        Box(modifier = Modifier.fillMaxSize()) {
+        // On compact screens (a dual-screen device's cover display), a
+        // dedicated rotation source is rendered by the launcher itself —
+        // Android has only one system wallpaper, and it belongs to the
+        // main screen.
+        val compactScreen = LocalConfiguration.current.smallestScreenWidthDp < 600
+        if (compactScreen) {
+            val context = LocalContext.current
+            val coverVersion by viewModel.coverWallpaperVersion.collectAsState()
+            val cover by produceState<ImageBitmap?>(null, coverVersion) {
+                value = withContext(Dispatchers.IO) {
+                    val file = WallpaperRotation.coverFile(context)
+                    if (file.exists()) {
+                        BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap()
+                    } else {
+                        null
+                    }
+                }
+            }
+            cover?.let {
+                Image(
+                    bitmap = it,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
         Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
             if (edge == "top") RegionStrip(viewModel, horizontal = true)
             Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -164,6 +195,7 @@ fun HomeScreen(viewModel: HomeViewModel, menuActions: HomeMenuActions) {
             }
             if (edge == "bottom") RegionStrip(viewModel, horizontal = true)
             SearchBar(viewModel, menuActions, firstIconFocus)
+        }
         }
     }
 }
@@ -515,7 +547,6 @@ private fun SearchBar(
     var newRegionDialog by remember { mutableStateOf(false) }
     var stripDialog by remember { mutableStateOf(false) }
     var resizeDialog by remember { mutableStateOf(false) }
-    var rotationDialog by remember { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
     val focusTick by viewModel.searchFocusRequests.collectAsState()
 
@@ -621,14 +652,6 @@ private fun SearchBar(
                         onClick = { menuOpen = false; resizeDialog = true }
                     )
                     DropdownMenuItem(
-                        text = { Text("Set wallpaper") },
-                        onClick = { menuOpen = false; menuActions.onSetWallpaper() }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Wallpaper rotation") },
-                        onClick = { menuOpen = false; rotationDialog = true }
-                    )
-                    DropdownMenuItem(
                         text = { Text("Shortcuts") },
                         onClick = { menuOpen = false; menuActions.onKeyboardShortcuts() }
                     )
@@ -650,13 +673,6 @@ private fun SearchBar(
                 newRegionDialog = false
                 if (name.isNotBlank()) viewModel.createRegion(name.trim())
             }
-        )
-    }
-
-    if (rotationDialog) {
-        WallpaperRotationDialog(
-            viewModel = viewModel,
-            onDismiss = { rotationDialog = false }
         )
     }
 
@@ -997,113 +1013,6 @@ private fun ItemCellMenu(item: ItemEntity, viewModel: HomeViewModel, onDismiss: 
                 }
         }
     }
-}
-
-/**
- * Configure intermittent wallpapers from a public Pinterest board: paste
- * a board (or pin) link, choose how often, and the system wallpaper
- * rotates through the board's recent pins.
- */
-@Composable
-private fun WallpaperRotationDialog(
-    viewModel: HomeViewModel,
-    onDismiss: () -> Unit
-) {
-    val config by viewModel.wallpaperRotation.collectAsState()
-    var url by remember { mutableStateOf(config.boardUrl) }
-    var enabled by remember { mutableStateOf(config.enabled) }
-    var interval by remember { mutableStateOf(config.intervalMinutes) }
-    var applyToLock by remember { mutableStateOf(config.applyToLock) }
-    var wifiOnly by remember { mutableStateOf(config.wifiOnly) }
-
-    fun current() = config.copy(
-        boardUrl = url.trim(),
-        enabled = enabled,
-        intervalMinutes = interval,
-        applyToLock = applyToLock,
-        wifiOnly = wifiOnly
-    )
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Wallpaper rotation") },
-        text = {
-            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                OutlinedTextField(
-                    value = url,
-                    onValueChange = { url = it },
-                    singleLine = true,
-                    label = { Text("Pinterest board or pin link") },
-                    placeholder = { Text("pinterest.com/user/board") },
-                    modifier = Modifier.fillMaxWidth()
-                )
-                if (config.boardPath.isNotBlank()) {
-                    Text(
-                        "Board: ${config.boardPath} — rotates through its " +
-                            "~25 most recent pins",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.outline,
-                        modifier = Modifier.padding(top = 2.dp)
-                    )
-                }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
-                ) {
-                    Text("Rotate automatically", modifier = Modifier.weight(1f))
-                    Switch(checked = enabled, onCheckedChange = { enabled = it })
-                }
-                if (enabled) {
-                    listOf(
-                        60 to "Every hour",
-                        180 to "Every 3 hours",
-                        360 to "Every 6 hours",
-                        1440 to "Once a day"
-                    ).forEach { (minutes, label) ->
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { interval = minutes }
-                        ) {
-                            RadioButton(
-                                selected = interval == minutes,
-                                onClick = { interval = minutes }
-                            )
-                            Text(label, style = MaterialTheme.typography.bodyLarge)
-                        }
-                    }
-                }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
-                ) {
-                    Text("Also set the lock screen", modifier = Modifier.weight(1f))
-                    Switch(checked = applyToLock, onCheckedChange = { applyToLock = it })
-                }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Wi-Fi only", modifier = Modifier.weight(1f))
-                    Switch(checked = wifiOnly, onCheckedChange = { wifiOnly = it })
-                }
-                TextButton(
-                    enabled = url.isNotBlank(),
-                    onClick = { viewModel.saveAndRotateWallpaper(current()) }
-                ) { Text("Rotate now") }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = {
-                viewModel.saveWallpaperRotation(current())
-                onDismiss()
-            }) { Text("Save") }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
-        }
-    )
 }
 
 /**

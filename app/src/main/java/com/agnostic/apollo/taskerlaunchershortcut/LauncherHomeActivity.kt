@@ -38,8 +38,7 @@ class LauncherHomeActivity : ComponentActivity() {
                         startActivity(
                             Intent(this, blue.steen.categoryshortcutlauncher.console.ConsoleActivity::class.java)
                         )
-                    },
-                    onSetWallpaper = { LauncherUtils.openWallpaperPicker(this) }
+                    }
                 )
             )
         }
