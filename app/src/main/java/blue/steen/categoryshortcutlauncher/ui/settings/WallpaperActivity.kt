@@ -64,6 +64,11 @@ class WallpaperActivity : ComponentActivity() {
     @Composable
     private fun WallpaperScreen() {
         val repo = remember { LauncherRepository.get(this) }
+        // Foldables carry a hinge-angle sensor; plain phones and tablets
+        // don't — so this gates the cover-screen source cleanly.
+        val dualScreen = remember {
+            packageManager.hasSystemFeature("android.hardware.sensor.hinge_angle")
+        }
         val config by repo.wallpaperRotation.collectAsState()
         var url by remember { mutableStateOf(config.boardUrl) }
         var coverUrl by remember { mutableStateOf(config.coverBoardUrl) }
@@ -81,15 +86,15 @@ class WallpaperActivity : ComponentActivity() {
             wifiOnly = wifiOnly
         )
 
-        /** Persists, resolving links that changed; optionally rotates after. */
+        /** Persists, re-resolving the links; optionally rotates after. */
         fun saveThen(rotate: Boolean) {
             val candidate = current()
-            val previous = repo.wallpaperRotation.value
             lifecycleScope.launch {
+                // Always re-resolve on save: it self-heals a stale or
+                // wrongly resolved board from an earlier version, at the
+                // cost of one small fetch.
                 var resolved = candidate
-                if (candidate.boardUrl.isNotBlank() &&
-                    candidate.boardUrl != previous.boardUrl
-                ) {
+                if (candidate.boardUrl.isNotBlank()) {
                     val path = withContext(Dispatchers.IO) {
                         runCatching {
                             WallpaperRotation.resolveBoardPath(candidate.boardUrl)
@@ -98,9 +103,7 @@ class WallpaperActivity : ComponentActivity() {
                     resolved = resolved.copy(boardPath = path ?: "")
                     if (path == null) toast("Couldn't find a board at the main link")
                 }
-                if (candidate.coverBoardUrl.isNotBlank() &&
-                    candidate.coverBoardUrl != previous.coverBoardUrl
-                ) {
+                if (candidate.coverBoardUrl.isNotBlank()) {
                     val path = withContext(Dispatchers.IO) {
                         runCatching {
                             WallpaperRotation.resolveBoardPath(candidate.coverBoardUrl)
@@ -173,29 +176,31 @@ class WallpaperActivity : ComponentActivity() {
                 )
             }
 
-            OutlinedTextField(
-                value = coverUrl,
-                onValueChange = { coverUrl = it },
-                singleLine = true,
-                label = { Text("Board — cover screen (dual-screen devices)") },
-                placeholder = { Text("Blank = same wallpaper everywhere") },
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
-            )
-            if (config.coverBoardPath.isNotBlank()) {
+            if (dualScreen) {
+                OutlinedTextField(
+                    value = coverUrl,
+                    onValueChange = { coverUrl = it },
+                    singleLine = true,
+                    label = { Text("Board — cover screen") },
+                    placeholder = { Text("Blank = same wallpaper everywhere") },
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+                )
+                if (config.coverBoardPath.isNotBlank()) {
+                    Text(
+                        "Board: ${config.coverBoardPath}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.outline
+                    )
+                }
                 Text(
-                    "Board: ${config.coverBoardPath}",
+                    "Android has one system wallpaper, so the cover-screen " +
+                        "image is drawn by the launcher itself on the cover " +
+                        "display.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.outline
+                    color = MaterialTheme.colorScheme.outline,
+                    modifier = Modifier.padding(top = 2.dp)
                 )
             }
-            Text(
-                "Android has one system wallpaper, so the cover-screen " +
-                    "image is drawn by the launcher itself on compact " +
-                    "screens.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.outline,
-                modifier = Modifier.padding(top = 2.dp)
-            )
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,

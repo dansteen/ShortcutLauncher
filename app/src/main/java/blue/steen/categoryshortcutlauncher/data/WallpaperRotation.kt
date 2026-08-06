@@ -32,34 +32,80 @@ object WallpaperRotation {
 
     /**
      * Turns whatever the user pasted — a board URL, a pin URL, a pin.it
-     * short link, or a bare "/user/board" path — into the board's path
-     * ("/user/board"). Resolving a pin fetches its page (pin.it links
-     * redirect there; HttpURLConnection follows the chain) and reads the
-     * owning board out of the embedded JSON. Null when nothing board-like
-     * can be found.
+     * short link (which may shorten either), or a bare "/user/board" path —
+     * into the board's path ("/user/board"). A pin.it link is followed
+     * through its redirect chain (Pinterest uses 308s, which
+     * HttpURLConnection won't follow by itself) to see whether it lands on
+     * a pin or a board; a pin page names its owning board in embedded
+     * JSON. Null when nothing board-like can be found.
      */
     fun resolveBoardPath(input: String): String? {
         var trimmed = input.trim()
         if (trimmed.isEmpty()) return null
-        if (trimmed.contains("pin.it/") && !trimmed.startsWith("http")) {
-            trimmed = "https://$trimmed"
+        if (trimmed.contains("pin.it/")) {
+            if (!trimmed.startsWith("http")) trimmed = "https://$trimmed"
+            trimmed = finalUrl(trimmed) ?: return null
         }
-        if (trimmed.contains("/pin/") || trimmed.contains("pin.it/")) {
-            val html = try {
-                httpGetText(trimmed)
+        if (trimmed.contains("/pin/")) {
+            return boardFromPinPage(trimmed)
+        }
+        // Board URL or bare path: the first two PATH segments — parse real
+        // URLs properly so the host can't masquerade as a segment.
+        val rawPath = when {
+            trimmed.startsWith("http") ->
+                runCatching { URL(trimmed).path }.getOrNull() ?: return null
+            trimmed.startsWith("/") -> trimmed
+            trimmed.contains("pinterest.") ->
+                "/" + trimmed.substringAfter("pinterest.").substringAfter("/", "")
+            else -> "/$trimmed"
+        }
+        val match = Regex("^/([^/?#\\s]+)/([^/?#\\s]+)").find(rawPath) ?: return null
+        // A pasted pin path would have been handled above; reject the rest.
+        if (match.groupValues[1] == "pin") return null
+        return "/${match.groupValues[1]}/${match.groupValues[2]}"
+    }
+
+    /** Reads the owning board out of a pin page's embedded JSON. */
+    private fun boardFromPinPage(pinUrl: String): String? {
+        val html = try {
+            httpGetText(pinUrl)
+        } catch (e: Exception) {
+            return null
+        }
+        return Regex("\"board\":\\{\"name\":[^}]*?\"url\":\"(/[^\"]+?)/?\"")
+            .find(html)?.groupValues?.get(1)
+    }
+
+    /** Follows a redirect chain by hand (301/302/307/308 alike). */
+    private fun finalUrl(start: String): String? {
+        var current = start
+        repeat(6) {
+            val connection = try {
+                URL(current).openConnection() as HttpURLConnection
             } catch (e: Exception) {
                 return null
             }
-            val match = Regex("\"board\":\\{\"name\":[^}]*?\"url\":\"(/[^\"]+?)/?\"")
-                .find(html)
-            return match?.groupValues?.get(1)
+            try {
+                connection.instanceFollowRedirects = false
+                connection.setRequestProperty("User-Agent", USER_AGENT)
+                connection.connectTimeout = 15_000
+                connection.readTimeout = 15_000
+                when (connection.responseCode) {
+                    in 300..399 -> {
+                        val location = connection.getHeaderField("Location")
+                            ?: return null
+                        current = URL(URL(current), location).toString()
+                    }
+                    in 200..299 -> return current
+                    else -> return null
+                }
+            } catch (e: Exception) {
+                return null
+            } finally {
+                connection.disconnect()
+            }
         }
-        // Board URL or bare path: the first two path segments.
-        val path = Regex("(?:pinterest\\.[a-z.]+)?(/[^/?#\\s]+/[^/?#\\s]+)")
-            .find(trimmed)?.groupValues?.get(1) ?: return null
-        // A pasted pin path would have matched above; reject obvious non-boards.
-        if (path.startsWith("/pin/")) return null
-        return path
+        return null
     }
 
     /** The distinct pin image URLs in the board's RSS feed. */
