@@ -31,15 +31,20 @@ object WallpaperRotation {
             "Chrome/124.0 Safari/537.36"
 
     /**
-     * Turns whatever the user pasted — a board URL, a pin URL, or a bare
-     * "/user/board" path — into the board's path ("/user/board").
-     * Resolving a pin fetches its page and reads the owning board out of
-     * the embedded JSON. Null when nothing board-like can be found.
+     * Turns whatever the user pasted — a board URL, a pin URL, a pin.it
+     * short link, or a bare "/user/board" path — into the board's path
+     * ("/user/board"). Resolving a pin fetches its page (pin.it links
+     * redirect there; HttpURLConnection follows the chain) and reads the
+     * owning board out of the embedded JSON. Null when nothing board-like
+     * can be found.
      */
     fun resolveBoardPath(input: String): String? {
-        val trimmed = input.trim()
+        var trimmed = input.trim()
         if (trimmed.isEmpty()) return null
-        if (trimmed.contains("/pin/")) {
+        if (trimmed.contains("pin.it/") && !trimmed.startsWith("http")) {
+            trimmed = "https://$trimmed"
+        }
+        if (trimmed.contains("/pin/") || trimmed.contains("pin.it/")) {
             val html = try {
                 httpGetText(trimmed)
             } catch (e: Exception) {

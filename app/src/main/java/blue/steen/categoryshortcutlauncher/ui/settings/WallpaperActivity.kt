@@ -149,8 +149,9 @@ class WallpaperActivity : ComponentActivity() {
             Text("Pinterest rotation", style = MaterialTheme.typography.titleMedium)
             Text(
                 "Rotates the wallpaper through a public board's ~25 most " +
-                    "recent pins. Paste a board or pin link (a pin resolves " +
-                    "to the board it was saved to).",
+                    "recent pins. Paste a board or pin link — pin.it share " +
+                    "links work too, and a pin resolves to the board it " +
+                    "was saved to.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.outline,
                 modifier = Modifier.padding(bottom = 8.dp)

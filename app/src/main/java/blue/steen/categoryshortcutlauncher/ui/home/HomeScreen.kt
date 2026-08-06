@@ -215,9 +215,10 @@ private fun effectiveRegion(
     regions.firstOrNull { it.region.id == selectedId } ?: regions.firstOrNull()
 
 /**
- * The section tabs: every populated region as an icon + title chip. Tapping
- * selects; long-pressing opens the region's menu (rename, icon, reorder,
- * delete); dropping a dragged app on a chip moves it into that region.
+ * The section rail: one bar holding every populated region's icon (no
+ * labels — the icons carry the identity). Tapping selects; long-pressing
+ * opens the region's menu (rename, icon, reorder, delete); dropping a
+ * dragged app on an icon moves it into that region.
  */
 @Composable
 private fun RegionStrip(viewModel: HomeViewModel, horizontal: Boolean) {
@@ -225,25 +226,35 @@ private fun RegionStrip(viewModel: HomeViewModel, horizontal: Boolean) {
     val selectedId by viewModel.selectedRegion.collectAsState()
     val shown = effectiveRegion(regions, selectedId)?.region?.id
 
-    if (horizontal) {
-        LazyRow(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            items(regions, key = { it.region.id }) { regionUi ->
-                RegionChip(regionUi, regionUi.region.id == shown, viewModel, horizontal)
-            }
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = cardColor(),
+        border = cardBorder(),
+        modifier = if (horizontal) {
+            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp)
+        } else {
+            Modifier.padding(horizontal = 4.dp, vertical = 8.dp)
         }
-    } else {
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxHeight()
-                .widthIn(max = 88.dp)
-                .padding(horizontal = 2.dp, vertical = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            items(regions, key = { it.region.id }) { regionUi ->
-                RegionChip(regionUi, regionUi.region.id == shown, viewModel, horizontal)
+    ) {
+        if (horizontal) {
+            LazyRow(
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                items(regions, key = { it.region.id }) { regionUi ->
+                    RegionIconCell(regionUi, regionUi.region.id == shown, viewModel, horizontal)
+                }
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                items(regions, key = { it.region.id }) { regionUi ->
+                    RegionIconCell(regionUi, regionUi.region.id == shown, viewModel, horizontal)
+                }
             }
         }
     }
@@ -251,7 +262,7 @@ private fun RegionStrip(viewModel: HomeViewModel, horizontal: Boolean) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun RegionChip(
+private fun RegionIconCell(
     regionUi: HomeViewModel.RegionUi,
     selected: Boolean,
     viewModel: HomeViewModel,
@@ -293,82 +304,66 @@ private fun RegionChip(
         }
     }
 
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = when {
-            dropHighlight -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.95f)
-            selected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
-            else -> cardColor()
-        },
-        border = if (dropHighlight) {
-            BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
-        } else {
-            cardBorder()
-        },
-        modifier = Modifier
-            .then(if (horizontal) Modifier else Modifier.fillMaxWidth())
-            .dragAndDropTarget(
-                shouldStartDragAndDrop = { event ->
-                    event.mimeTypes().contains(ClipDescription.MIMETYPE_TEXT_PLAIN)
-                },
-                target = dropTarget
-            )
-    ) {
-        Box {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier
-                    .combinedClickable(
-                        onClick = { viewModel.selectRegion(region.id) },
-                        onLongClick = { menu = true }
-                    )
-                    .padding(horizontal = 10.dp, vertical = 6.dp)
-                    .then(if (horizontal) Modifier.widthIn(min = 56.dp) else Modifier.fillMaxWidth())
-            ) {
-                Box {
-                    RegionIconGlyph(region.icon, imageSize = 26.dp, fontSize = 20.sp)
-                    if (region.icon == null) {
-                        // No icon set: a lettered dot keeps the strip scannable.
-                        Box(
-                            modifier = Modifier
-                                .size(26.dp)
-                                .background(
-                                    MaterialTheme.colorScheme.secondaryContainer,
-                                    CircleShape
-                                ),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                region.label.take(1).uppercase(),
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer
-                            )
-                        }
+    Box {
+        Box(
+            modifier = Modifier
+                .size(46.dp)
+                .clip(CircleShape)
+                .background(
+                    when {
+                        dropHighlight ->
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.95f)
+                        selected ->
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
+                        else -> Color.Transparent
                     }
-                    if (regionUi.items.any { it.isNew }) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .size(8.dp)
-                                .background(MaterialTheme.colorScheme.primary, CircleShape)
-                        )
-                    }
-                }
-                Text(
-                    region.label,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (region.kind == RegionKind.HIDDEN) {
-                        MaterialTheme.colorScheme.outline
-                    } else {
-                        MaterialTheme.colorScheme.onSurface
+                )
+                .dragAndDropTarget(
+                    shouldStartDragAndDrop = { event ->
+                        event.mimeTypes().contains(ClipDescription.MIMETYPE_TEXT_PLAIN)
                     },
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(top = 2.dp)
+                    target = dropTarget
+                )
+                .combinedClickable(
+                    onClick = { viewModel.selectRegion(region.id) },
+                    onLongClick = { menu = true }
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            RegionIconGlyph(region.icon, imageSize = 28.dp, fontSize = 22.sp)
+            if (region.icon == null) {
+                // No icon set: a lettered dot keeps the rail scannable.
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .background(
+                            MaterialTheme.colorScheme.secondaryContainer,
+                            CircleShape
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        region.label.take(1).uppercase(),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (region.kind == RegionKind.HIDDEN) {
+                            MaterialTheme.colorScheme.outline
+                        } else {
+                            MaterialTheme.colorScheme.onSecondaryContainer
+                        }
+                    )
+                }
+            }
+            if (regionUi.items.any { it.isNew }) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(4.dp)
+                        .size(8.dp)
+                        .background(MaterialTheme.colorScheme.primary, CircleShape)
                 )
             }
-            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+        }
+        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                 if (viewModel.canRename(region)) {
                     DropdownMenuItem(
                         text = { Text("Rename") },
@@ -394,7 +389,6 @@ private fun RegionChip(
                     )
                 }
             }
-        }
     }
 
     if (renameDialog) {
