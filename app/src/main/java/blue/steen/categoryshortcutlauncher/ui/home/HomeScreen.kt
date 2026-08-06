@@ -35,7 +35,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -382,8 +382,9 @@ private fun RegionChip(
 
 /**
  * The selected section's icons (or the search results), directly over the
- * wallpaper — no card behind them. Dropping a dragged icon back here opens
- * its menu.
+ * wallpaper — no card behind them. The grid is anchored at the BOTTOM and
+ * fills upward, so the first icons sit under the thumb. Dropping a dragged
+ * icon back here opens its menu.
  */
 @Composable
 private fun IconArea(
@@ -400,6 +401,10 @@ private fun IconArea(
     val itemsById = remember(regions) {
         regions.flatMap { it.items }.associateBy { it.id }
     }
+    // The target object is remembered once; it must read the live map, not
+    // the (empty) one captured at first composition — the stale capture is
+    // what silently killed the drop-for-menu.
+    val currentItemsById by rememberUpdatedState(itemsById)
 
     val shown = effectiveRegion(regions, selectedId)
     val items = if (searching) results else shown?.items.orEmpty()
@@ -415,7 +420,7 @@ private fun IconArea(
                 }
                 val id = clip.getItemAt(0).text?.toString()?.toLongOrNull() ?: return false
                 // Released where it started: show the item's menu.
-                itemsById[id]?.let { menuItem = it }
+                currentItemsById[id]?.let { menuItem = it }
                 return true
             }
         }
@@ -429,33 +434,58 @@ private fun IconArea(
             target = areaTarget
         )
     ) {
-        val areaWidth = maxWidth
-        val scrollState = rememberScrollState()
-        // A fresh section or query always starts at the top — a stale
+        val cellWidth = ICON_SIZE + 20.dp
+        val columns = ((maxWidth - 12.dp) / cellWidth).toInt().coerceAtLeast(1)
+        val rows = remember(items, columns) { items.chunked(columns) }
+        val firstItemId = items.firstOrNull()?.id
+        val listState = rememberLazyListState()
+        // A fresh section or query always starts at its beginning — a stale
         // offset from taller content would leave the results parked
-        // above the viewport (the "se"→"set" vanishing-results bug).
-        LaunchedEffect(shown?.region?.id, query) { scrollState.scrollTo(0) }
-        Column(
+        // outside the viewport (the "se"→"set" vanishing-results bug).
+        LaunchedEffect(shown?.region?.id, query) { listState.scrollToItem(0) }
+        LazyColumn(
+            state = listState,
+            // Bottom-up: the list anchors at the bottom edge and the first
+            // row is the closest to the search bar.
+            reverseLayout = true,
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(scrollState)
                 .padding(horizontal = 6.dp, vertical = 4.dp)
         ) {
-            IconGrid(
-                items = items,
-                areaWidth = areaWidth,
-                viewModel = viewModel,
-                menuItemId = menuItem?.id,
-                onCloseMenu = { menuItem = null },
-                firstItemFocus = firstIconFocus
-            )
             if (searching && items.isEmpty()) {
-                Text(
-                    "No apps match",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = Color.White,
-                    modifier = Modifier.padding(16.dp)
-                )
+                item(key = "no-match") {
+                    Text(
+                        "No apps match",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color.White,
+                        modifier = Modifier.padding(16.dp)
+                    )
+                }
+            }
+            items(rows.size, key = { it }) { rowIndex ->
+                val rowItems = rows[rowIndex]
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Start
+                ) {
+                    rowItems.forEach { item ->
+                        Box(modifier = Modifier.weight(1f).padding(2.dp)) {
+                            AppCell(
+                                item, ICON_SIZE, viewModel,
+                                menuOpen = item.id == menuItem?.id,
+                                onCloseMenu = { menuItem = null },
+                                focusRequester = if (item.id == firstItemId) {
+                                    firstIconFocus
+                                } else {
+                                    null
+                                }
+                            )
+                        }
+                    }
+                    repeat(columns - rowItems.size) {
+                        Box(modifier = Modifier.weight(1f))
+                    }
+                }
             }
         }
     }
@@ -475,8 +505,14 @@ private fun SearchBar(
     val focusRequester = remember { FocusRequester() }
     val focusTick by viewModel.searchFocusRequests.collectAsState()
 
+    // Only a tick that arrives WHILE this screen is up focuses the field
+    // (hardware type-ahead). The counter itself persists in the view model,
+    // so acting on its absolute value re-focused the search box on every
+    // return to the homescreen.
+    var seenFocusTick by remember { mutableStateOf(focusTick) }
     LaunchedEffect(focusTick) {
-        if (focusTick > 0) focusRequester.requestFocus()
+        if (focusTick > seenFocusTick) focusRequester.requestFocus()
+        seenFocusTick = focusTick
     }
 
     // Mirror the query into a TextFieldValue so externally-set text (type-ahead,
@@ -637,13 +673,8 @@ private fun SearchBar(
     }
 }
 
-/** Icon size shrinks as the section grows, but never below a comfortably tappable floor. */
-private fun iconSizeFor(count: Int): Dp = when {
-    count <= 6 -> 84.dp
-    count <= 12 -> 72.dp
-    count <= 24 -> 60.dp
-    else -> 48.dp
-}
+/** One fixed icon size everywhere — sections no longer resize their icons. */
+private val ICON_SIZE = 60.dp
 
 /** A region's icon: emoji drawn as text, "file:" images as bitmaps. */
 @Composable
@@ -732,44 +763,6 @@ private fun RegionIconDialog(
         confirmButton = {},
         dismissButton = { TextButton(onClick = onCancel) { Text("Cancel") } }
     )
-}
-
-@Composable
-private fun IconGrid(
-    items: List<ItemEntity>,
-    areaWidth: Dp,
-    viewModel: HomeViewModel,
-    menuItemId: Long? = null,
-    onCloseMenu: () -> Unit = {},
-    firstItemFocus: FocusRequester? = null
-) {
-    val iconSize = iconSizeFor(items.size)
-    val cellWidth = (iconSize + 20.dp).coerceAtLeast(64.dp)
-    val columns = ((areaWidth - 12.dp) / cellWidth).toInt().coerceAtLeast(1)
-
-    val firstItemId = items.firstOrNull()?.id
-    Column(modifier = Modifier.fillMaxWidth()) {
-        items.chunked(columns).forEach { rowItems ->
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.Start
-            ) {
-                rowItems.forEach { item ->
-                    Box(modifier = Modifier.weight(1f).padding(2.dp)) {
-                        AppCell(
-                            item, iconSize, viewModel,
-                            menuOpen = item.id == menuItemId,
-                            onCloseMenu = onCloseMenu,
-                            focusRequester = if (item.id == firstItemId) firstItemFocus else null
-                        )
-                    }
-                }
-                repeat(columns - rowItems.size) {
-                    Box(modifier = Modifier.weight(1f))
-                }
-            }
-        }
-    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
