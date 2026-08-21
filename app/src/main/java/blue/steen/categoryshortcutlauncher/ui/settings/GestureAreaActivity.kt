@@ -21,11 +21,15 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.OutlinedCard
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -44,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import blue.steen.categoryshortcutlauncher.keys.GestureEditorDialog
 import blue.steen.categoryshortcutlauncher.keys.GestureEntity
 import blue.steen.categoryshortcutlauncher.keys.GestureThumbnail
+import blue.steen.categoryshortcutlauncher.keys.KeyContextEntity
 import blue.steen.categoryshortcutlauncher.keys.KeyShortcutRepository
 import blue.steen.categoryshortcutlauncher.ui.SettingsTheme
 import kotlinx.coroutines.launch
@@ -115,83 +120,72 @@ class GestureAreaActivity : ComponentActivity() {
                 modifier = Modifier.padding(bottom = 8.dp)
             )
 
-            // Wraps on narrow (phone) screens instead of overflowing.
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(20.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Text("Right edge")
-                    Switch(
-                        checked = config.rightEdge,
-                        onCheckedChange = { update(config.copy(rightEdge = it)) }
-                    )
-                }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Text("Left edge")
-                    Switch(
-                        checked = config.leftEdge,
-                        onCheckedChange = { update(config.copy(leftEdge = it)) }
-                    )
-                }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Text("Match mirrored")
-                    Switch(
-                        checked = config.matchMirrored,
-                        onCheckedChange = { update(config.copy(matchMirrored = it)) }
-                    )
+                    ToggleRow("Match mirrored gestures", config.matchMirrored) {
+                        update(config.copy(matchMirrored = it))
+                    }
+                    ToggleRow(
+                        "Hide while a physical keyboard is connected",
+                        config.hideWithKeyboard
+                    ) { update(config.copy(hideWithKeyboard = it)) }
+                    ToggleRow(
+                        "Hide in fullscreen apps (video, games)",
+                        config.hideInFullscreen
+                    ) { update(config.copy(hideInFullscreen = it)) }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Trigger areas", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                "Each handle can sit on either edge. Bind one to " +
+                                    "contexts and it only recognizes those contexts' " +
+                                    "gestures; unbound handles use the active context.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.outline
+                            )
+                        }
+                        TextButton(onClick = {
+                            val last = config.triggers.lastOrNull()
+                            update(config.copy(triggers = config.triggers + KeyShortcutRepository.GestureTrigger(
+                                id = repo.newGestureTriggerId(),
+                                leftSide = last?.let { !it.leftSide } ?: false,
+                                positionPercent = last?.positionPercent ?: 50,
+                                lengthDp = last?.lengthDp ?: 140,
+                                thicknessDp = last?.thicknessDp ?: 10,
+                                contextIds = emptySet()
+                            )))
+                        }) { Text("Add area") }
+                    }
+                    if (config.triggers.isEmpty()) {
+                        Text(
+                            "No trigger areas — gesture shortcuts are disabled.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
                 }
             }
-            if (!config.leftEdge && !config.rightEdge) {
-                Text(
-                    "Both edges off — gesture shortcuts are disabled.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error
+
+            items(config.triggers, key = { "trigger-${it.id}" }) { trigger ->
+                TriggerCard(
+                    trigger = trigger,
+                    index = config.triggers.indexOf(trigger),
+                    contexts = contexts,
+                    onChange = { changed ->
+                        update(config.copy(triggers = config.triggers.map {
+                            if (it.id == changed.id) changed else it
+                        }))
+                    },
+                    onDelete = {
+                        update(config.copy(triggers = config.triggers.filter { it.id != trigger.id }))
+                    }
                 )
             }
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
-            ) {
-                Text(
-                    "Hide while a physical keyboard is connected",
-                    modifier = Modifier.weight(1f)
-                )
-                Switch(
-                    checked = config.hideWithKeyboard,
-                    onCheckedChange = { update(config.copy(hideWithKeyboard = it)) }
-                )
-            }
-
-            SliderGrid(
-                specs = listOf(
-                    SliderSpec(
-                        "Position — ${config.positionPercent}%",
-                        config.positionPercent.toFloat(), 0f..100f
-                    ) { update(config.copy(positionPercent = it.toInt())) },
-                    SliderSpec(
-                        "Length — ${config.lengthDp} dp",
-                        config.lengthDp.toFloat(), 60f..480f
-                    ) { update(config.copy(lengthDp = it.toInt())) },
-                    SliderSpec(
-                        "Thickness — ${config.thicknessDp} dp",
-                        config.thicknessDp.toFloat(), 6f..48f
-                    ) { update(config.copy(thicknessDp = it.toInt())) }
-                ),
-                modifier = Modifier.padding(top = 4.dp)
-            )
-
+            item(key = "gestures-header") {
+                Column {
                     HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
 
                     Row(
@@ -304,6 +298,100 @@ class GestureAreaActivity : ComponentActivity() {
                 },
                 onCancel = { editing = null }
             )
+        }
+    }
+
+    @Composable
+    private fun ToggleRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(label, modifier = Modifier.weight(1f))
+            Switch(checked = checked, onCheckedChange = onChange)
+        }
+    }
+
+    @OptIn(ExperimentalLayoutApi::class)
+    @Composable
+    private fun TriggerCard(
+        trigger: KeyShortcutRepository.GestureTrigger,
+        index: Int,
+        contexts: List<KeyContextEntity>,
+        onChange: (KeyShortcutRepository.GestureTrigger) -> Unit,
+        onDelete: () -> Unit
+    ) {
+        OutlinedCard(modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+            Column(modifier = Modifier.padding(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Area ${index + 1}",
+                        style = MaterialTheme.typography.titleSmall,
+                        modifier = Modifier.weight(1f)
+                    )
+                    SingleChoiceSegmentedButtonRow {
+                        SegmentedButton(
+                            selected = trigger.leftSide,
+                            onClick = { onChange(trigger.copy(leftSide = true)) },
+                            shape = SegmentedButtonDefaults.itemShape(0, 2)
+                        ) { Text("Left") }
+                        SegmentedButton(
+                            selected = !trigger.leftSide,
+                            onClick = { onChange(trigger.copy(leftSide = false)) },
+                            shape = SegmentedButtonDefaults.itemShape(1, 2)
+                        ) { Text("Right") }
+                    }
+                    IconButton(onClick = onDelete) {
+                        Icon(Icons.Filled.Close, contentDescription = "Remove area")
+                    }
+                }
+                SliderGrid(
+                    specs = listOf(
+                        SliderSpec(
+                            "Position — ${trigger.positionPercent}%",
+                            trigger.positionPercent.toFloat(), 0f..100f
+                        ) { onChange(trigger.copy(positionPercent = it.toInt())) },
+                        SliderSpec(
+                            "Length — ${trigger.lengthDp} dp",
+                            trigger.lengthDp.toFloat(), 60f..480f
+                        ) { onChange(trigger.copy(lengthDp = it.toInt())) },
+                        SliderSpec(
+                            "Thickness — ${trigger.thicknessDp} dp",
+                            trigger.thicknessDp.toFloat(), 6f..48f
+                        ) { onChange(trigger.copy(thicknessDp = it.toInt())) }
+                    )
+                )
+                Text(
+                    if (trigger.contextIds.isEmpty()) "Contexts — any (global + active)"
+                    else "Contexts — only the selected",
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+                if (contexts.isEmpty()) {
+                    Text(
+                        "No contexts defined yet.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.outline
+                    )
+                } else {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        contexts.forEach { ctx ->
+                            val selected = ctx.id in trigger.contextIds
+                            FilterChip(
+                                selected = selected,
+                                onClick = {
+                                    onChange(trigger.copy(
+                                        contextIds = if (selected) trigger.contextIds - ctx.id
+                                        else trigger.contextIds + ctx.id
+                                    ))
+                                },
+                                label = { Text(ctx.name) }
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }

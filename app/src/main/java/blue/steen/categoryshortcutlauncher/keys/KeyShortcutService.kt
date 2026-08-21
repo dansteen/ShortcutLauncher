@@ -33,6 +33,7 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -100,8 +101,13 @@ class KeyShortcutService : AccessibilityService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var bindings: Map<Pair<Int, Int>, KeyBindingEntity> = emptyMap()
     private var actionsByBinding: Map<Long, List<BindingActionEntity>> = emptyMap()
-    private var gestureShortcuts: List<Pair<KeyBindingEntity, String>> = emptyList()
+    private var gestureCandidates: List<Pair<KeyBindingEntity, String>> = emptyList()
+    private var activeContextId: Long? = null
     private var matchMirrored: Boolean = true
+    private var hideInFullscreen: Boolean = false
+    /** The foreground app has hidden the status bar (immersive video/game). */
+    private var fullscreenApp: Boolean = false
+    private var fullscreenProbe: View? = null
     private var contextsById: Map<Long, KeyContextEntity> = emptyMap()
     private val consumedDowns = mutableSetOf<Int>()
     private var flashView: View? = null
@@ -150,11 +156,15 @@ class KeyShortcutService : AccessibilityService() {
             repo.keyFilterBypass.collect { count -> setKeyFiltering(enabled = count == 0) }
         }
         scope.launch {
-            repo.effectiveGestures.collect { gestureShortcuts = it }
+            repo.gestureCandidates.collect { gestureCandidates = it }
+        }
+        scope.launch {
+            repo.activeContextId.collect { activeContextId = it }
         }
         scope.launch {
             repo.gestureArea.collect {
                 matchMirrored = it.matchMirrored
+                hideInFullscreen = it.hideInFullscreen
                 applyGestureArea(it)
             }
         }
@@ -514,23 +524,25 @@ class KeyShortcutService : AccessibilityService() {
         val windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         gestureStrips.forEach { runCatching { windowManager.removeView(it) } }
         gestureStrips.clear()
+        syncFullscreenProbe(windowManager, wanted = config.hideInFullscreen && config.triggers.isNotEmpty())
         if (config.hideWithKeyboard && keyboardPresent) return
-        if (config.rightEdge) addGestureStrip(windowManager, config, leftSide = false)
-        if (config.leftEdge) addGestureStrip(windowManager, config, leftSide = true)
+        config.triggers.forEach { addGestureStrip(windowManager, it) }
         updateLockVisibility()
     }
 
     @SuppressLint("ClickableViewAccessibility")
     private fun addGestureStrip(
         windowManager: WindowManager,
-        config: KeyShortcutRepository.GestureAreaConfig,
-        leftSide: Boolean
+        trigger: KeyShortcutRepository.GestureTrigger
     ) {
         val density = resources.displayMetrics.density
+        // A see-through box with a light outline: the handle marks its
+        // spot without painting over whatever is beneath it.
         val strip = View(this).apply {
             background = GradientDrawable().apply {
-                setColor(0x30808080)
-                cornerRadius = 8 * density
+                setColor(0x0AFFFFFF)
+                setStroke((1.5f * density).toInt().coerceAtLeast(1), 0xB0E8E8E8.toInt())
+                cornerRadius = 6 * density
             }
         }
         val stroke = mutableListOf<GestureGlyphs.Point>()
@@ -551,7 +563,7 @@ class KeyShortcutService : AccessibilityService() {
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     hideGestureCanvas()
                     if (event.actionMasked == MotionEvent.ACTION_UP) {
-                        recognizeStroke(stroke.toList())
+                        recognizeStroke(stroke.toList(), trigger)
                     }
                     stroke.clear()
                     true
@@ -559,17 +571,17 @@ class KeyShortcutService : AccessibilityService() {
                 else -> false
             }
         }
-        val lengthPx = (config.lengthDp * density).toInt()
+        val lengthPx = (trigger.lengthDp * density).toInt()
         val screenHeight = screenBounds.height()
         val params = WindowManager.LayoutParams(
-            (config.thicknessDp * density).toInt(),
+            (trigger.thicknessDp * density).toInt(),
             lengthPx,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.TOP or (if (leftSide) Gravity.START else Gravity.END)
-            y = (screenHeight * config.positionPercent / 100 - lengthPx / 2)
+            gravity = Gravity.TOP or (if (trigger.leftSide) Gravity.START else Gravity.END)
+            y = (screenHeight * trigger.positionPercent / 100 - lengthPx / 2)
                 .coerceIn(0, maxOf(0, screenHeight - lengthPx))
             spanFullScreen()
         }
@@ -585,6 +597,51 @@ class KeyShortcutService : AccessibilityService() {
                 listOf(Rect(0, 0, strip.width, strip.height))
         }
         gestureStrips.add(strip)
+    }
+
+    /**
+     * A 1px overlay that only listens to window insets: when the
+     * foreground app hides the status bar (immersive video, games) the
+     * insets report it hidden, and the gesture handles get out of the way.
+     */
+    private fun syncFullscreenProbe(windowManager: WindowManager, wanted: Boolean) {
+        if (!wanted) {
+            fullscreenProbe?.let { runCatching { windowManager.removeView(it) } }
+            fullscreenProbe = null
+            if (fullscreenApp) {
+                fullscreenApp = false
+                updateLockVisibility()
+            }
+            return
+        }
+        if (fullscreenProbe != null) return
+        val probe = View(this)
+        probe.setOnApplyWindowInsetsListener { _, insets ->
+            val hidden = if (Build.VERSION.SDK_INT >= 30) {
+                !insets.isVisible(WindowInsets.Type.statusBars())
+            } else {
+                @Suppress("DEPRECATION")
+                insets.systemWindowInsetTop == 0
+            }
+            if (hidden != fullscreenApp) {
+                fullscreenApp = hidden
+                updateLockVisibility()
+            }
+            insets
+        }
+        val params = WindowManager.LayoutParams(
+            1, 1,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+            PixelFormat.TRANSLUCENT
+        ).apply { gravity = Gravity.TOP or Gravity.START }
+        try {
+            windowManager.addView(probe, params)
+            fullscreenProbe = probe
+        } catch (e: Exception) {
+            Log.w(TAG, "fullscreen probe addView failed", e)
+        }
     }
 
     private fun showGestureCanvas() {
@@ -655,7 +712,9 @@ class KeyShortcutService : AccessibilityService() {
             if (keyguardManager.isKeyguardLocked) View.GONE else View.VISIBLE
         arcFloatIcon?.visibility = visibility
         arcStrips.forEach { it.visibility = visibility }
-        gestureStrips.forEach { it.visibility = visibility }
+        val gestureVisibility =
+            if (hideInFullscreen && fullscreenApp) View.GONE else visibility
+        gestureStrips.forEach { it.visibility = gestureVisibility }
         if (visibility == View.GONE) arcController?.hide()
     }
 
@@ -860,7 +919,10 @@ class KeyShortcutService : AccessibilityService() {
         arcStrips.add(strip)
     }
 
-    private fun recognizeStroke(stroke: List<GestureGlyphs.Point>) {
+    private fun recognizeStroke(
+        stroke: List<GestureGlyphs.Point>,
+        trigger: KeyShortcutRepository.GestureTrigger
+    ) {
         val density = resources.displayMetrics.density
         // Too short to be a deliberate glyph — likely an accidental brush.
         if (GestureGlyphs.pathLength(stroke) < 48 * density) return
@@ -875,7 +937,15 @@ class KeyShortcutService : AccessibilityService() {
             }
             return
         }
-        val ranked = GestureGlyphs.rank(stroke, gestureShortcuts, matchMirrored)
+        // A trigger bound to contexts only knows those contexts' gestures;
+        // an unbound one sees global gestures plus the active context's.
+        val bound = trigger.contextIds
+        val active = activeContextId
+        val candidates = gestureCandidates.filter { (binding, _) ->
+            if (bound.isEmpty()) binding.contextId == null || binding.contextId == active
+            else binding.contextId in bound
+        }
+        val ranked = GestureGlyphs.rank(stroke, candidates, matchMirrored)
         val best = ranked.firstOrNull()
         if (best == null || best.score < GestureGlyphs.MATCH_THRESHOLD) {
             flashLabel("?")
@@ -1003,6 +1073,8 @@ class KeyShortcutService : AccessibilityService() {
         hideGestureCanvas()
         gestureStrips.forEach { runCatching { windowManager.removeView(it) } }
         gestureStrips.clear()
+        fullscreenProbe?.let { runCatching { windowManager.removeView(it) } }
+        fullscreenProbe = null
         arcController?.hide()
         arcStrips.forEach { runCatching { windowManager.removeView(it) } }
         arcStrips.clear()

@@ -14,6 +14,8 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
 
 /**
  * Key bindings + contexts. The active context is process-wide state
@@ -287,16 +289,17 @@ class KeyShortcutRepository private constructor(context: Context) {
      * context's. Context-scoped candidates sort first so near-tie matches
      * prefer the active context.
      */
-    val effectiveGestures: Flow<List<Pair<KeyBindingEntity, String>>> =
-        combine(
-            dao.observeBindings(), dao.observeGestures(), _activeContextId
-        ) { bindings, gestures, active ->
+    /**
+     * Every gesture-bearing shortcut with its stroke, context bindings
+     * first. The service narrows this per trigger (bound contexts, or
+     * global + the active context).
+     */
+    val gestureCandidates: Flow<List<Pair<KeyBindingEntity, String>>> =
+        combine(dao.observeBindings(), dao.observeGestures()) { bindings, gestures ->
             val strokesById = gestures.associate { it.id to it.stroke }
-            bindings.filter {
-                it.gestureId != null && (it.contextId == null || it.contextId == active)
-            }.mapNotNull { binding ->
-                strokesById[binding.gestureId]?.let { binding to it }
-            }.sortedBy { it.first.contextId == null }
+            bindings.filter { it.gestureId != null }
+                .mapNotNull { binding -> strokesById[binding.gestureId]?.let { binding to it } }
+                .sortedBy { it.first.contextId == null }
         }
 
     /**
@@ -320,46 +323,102 @@ class KeyShortcutRepository private constructor(context: Context) {
         _keyFilterBypass.value = (_keyFilterBypass.value - 1).coerceAtLeast(0)
     }
 
-    /** Placement of the gesture draw handles the service overlays on screen edges. */
-    data class GestureAreaConfig(
-        val leftEdge: Boolean,
-        val rightEdge: Boolean,
+    /**
+     * One gesture draw handle on a screen edge. A trigger bound to
+     * contexts recognizes only the gestures of those contexts (whatever
+     * context is active); an unbound one uses the usual global + active
+     * context set.
+     */
+    data class GestureTrigger(
+        val id: Long,
+        val leftSide: Boolean,
         /** Strip center as a percentage of screen height. */
         val positionPercent: Int,
         val lengthDp: Int,
         val thicknessDp: Int,
+        val contextIds: Set<Long>
+    ) {
+        fun toJson(): JSONObject = JSONObject()
+            .put("id", id)
+            .put("left", leftSide)
+            .put("position", positionPercent)
+            .put("length", lengthDp)
+            .put("thickness", thicknessDp)
+            .put("contexts", JSONArray(contextIds.toList()))
+
+        companion object {
+            fun fromJson(o: JSONObject) = GestureTrigger(
+                id = o.getLong("id"),
+                leftSide = o.optBoolean("left", false),
+                positionPercent = o.optInt("position", 50),
+                lengthDp = o.optInt("length", 140),
+                thicknessDp = o.optInt("thickness", 10),
+                contextIds = o.optJSONArray("contexts")?.let { arr ->
+                    (0 until arr.length()).map { arr.getLong(it) }.toSet()
+                } ?: emptySet()
+            )
+        }
+    }
+
+    /** The gesture draw handles the service overlays on screen edges. */
+    data class GestureAreaConfig(
+        val triggers: List<GestureTrigger>,
         /** Also match the horizontal mirror of each glyph (left-hand friendly). */
         val matchMirrored: Boolean,
         /** Remove the handles while a physical keyboard is connected. */
-        val hideWithKeyboard: Boolean
+        val hideWithKeyboard: Boolean,
+        /** Remove the handles while the foreground app hides the status bar. */
+        val hideInFullscreen: Boolean
     )
 
     private val _gestureArea = MutableStateFlow(loadGestureArea())
     val gestureArea: StateFlow<GestureAreaConfig> = _gestureArea
 
-    private fun loadGestureArea() = GestureAreaConfig(
-        leftEdge = prefs.getBoolean(PREF_GESTURE_LEFT, false),
-        rightEdge = prefs.getBoolean(PREF_GESTURE_RIGHT, true),
-        positionPercent = prefs.getInt(PREF_GESTURE_POSITION, 50),
-        lengthDp = prefs.getInt(PREF_GESTURE_LENGTH, 140),
-        thicknessDp = prefs.getInt(PREF_GESTURE_THICKNESS, 10),
-        matchMirrored = prefs.getBoolean(PREF_GESTURE_MIRRORED, true),
-        hideWithKeyboard = prefs.getBoolean(PREF_GESTURE_HIDE_KB, false)
-    )
+    private fun loadGestureArea(): GestureAreaConfig {
+        val triggers = prefs.getString(PREF_GESTURE_TRIGGERS, null)?.let { text ->
+            runCatching {
+                val arr = JSONArray(text)
+                (0 until arr.length()).map { GestureTrigger.fromJson(arr.getJSONObject(it)) }
+            }.getOrNull()
+        } ?: legacyTriggers()
+        return GestureAreaConfig(
+            triggers = triggers,
+            matchMirrored = prefs.getBoolean(PREF_GESTURE_MIRRORED, true),
+            hideWithKeyboard = prefs.getBoolean(PREF_GESTURE_HIDE_KB, false),
+            hideInFullscreen = prefs.getBoolean(PREF_GESTURE_HIDE_FULLSCREEN, false)
+        )
+    }
+
+    /** The single left/right area from before triggers were a list. */
+    private fun legacyTriggers(): List<GestureTrigger> {
+        val position = prefs.getInt(PREF_GESTURE_POSITION, 50)
+        val length = prefs.getInt(PREF_GESTURE_LENGTH, 140)
+        val thickness = prefs.getInt(PREF_GESTURE_THICKNESS, 10)
+        val out = mutableListOf<GestureTrigger>()
+        if (prefs.getBoolean(PREF_GESTURE_RIGHT, true)) {
+            out += GestureTrigger(1L, false, position, length, thickness, emptySet())
+        }
+        if (prefs.getBoolean(PREF_GESTURE_LEFT, false)) {
+            out += GestureTrigger(2L, true, position, length, thickness, emptySet())
+        }
+        return out
+    }
 
     fun setGestureArea(config: GestureAreaConfig) {
         prefs.edit()
-            .putBoolean(PREF_GESTURE_LEFT, config.leftEdge)
-            .putBoolean(PREF_GESTURE_RIGHT, config.rightEdge)
-            .putInt(PREF_GESTURE_POSITION, config.positionPercent)
-            .putInt(PREF_GESTURE_LENGTH, config.lengthDp)
-            .putInt(PREF_GESTURE_THICKNESS, config.thicknessDp)
+            .putString(
+                PREF_GESTURE_TRIGGERS,
+                JSONArray(config.triggers.map { it.toJson() }).toString()
+            )
             .putBoolean(PREF_GESTURE_MIRRORED, config.matchMirrored)
             .putBoolean(PREF_GESTURE_HIDE_KB, config.hideWithKeyboard)
+            .putBoolean(PREF_GESTURE_HIDE_FULLSCREEN, config.hideInFullscreen)
             .apply()
         _gestureArea.value = config
     }
 
+    fun newGestureTriggerId(): Long =
+        (_gestureArea.value.triggers.maxOfOrNull { it.id } ?: 0L) + 1L
 
     fun activateContext(contextId: Long?) {
         _activeContextId.value = contextId
@@ -395,6 +454,14 @@ class KeyShortcutRepository private constructor(context: Context) {
         dao.deleteActionlessBindings()
         dao.deleteContext(id)
         if (_activeContextId.value == id) activateContext(null)
+        // Triggers bound to the context drop the binding (an emptied
+        // trigger falls back to the global set).
+        val area = _gestureArea.value
+        if (area.triggers.any { id in it.contextIds }) {
+            setGestureArea(area.copy(triggers = area.triggers.map { t ->
+                t.copy(contextIds = t.contextIds - id)
+            }))
+        }
     }
 
     /** Saves a shortcut with its ordered actions (replacing any previous). */
@@ -430,6 +497,8 @@ class KeyShortcutRepository private constructor(context: Context) {
         private const val PREF_GESTURE_LENGTH = "gesture_area_length"
         private const val PREF_GESTURE_THICKNESS = "gesture_area_thickness"
         private const val PREF_GESTURE_MIRRORED = "gesture_match_mirrored"
+        private const val PREF_GESTURE_TRIGGERS = "gesture_triggers"
+        private const val PREF_GESTURE_HIDE_FULLSCREEN = "gesture_hide_fullscreen"
         private const val PREF_ARC_LEFT = "arc_area_left"
         private const val PREF_ARC_RIGHT = "arc_area_right"
         private const val PREF_ARC_POSITION = "arc_area_position"
