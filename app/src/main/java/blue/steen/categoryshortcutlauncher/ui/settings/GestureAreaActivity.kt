@@ -35,6 +35,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -91,6 +92,12 @@ class GestureAreaActivity : ComponentActivity() {
                 contextNames[id]?.let { " ($it)" }
             } ?: "")
         var config by remember { mutableStateOf(repo.gestureArea.value) }
+        // Paint the live handles loud while this screen is up, so they can
+        // be found and positioned against the real screen.
+        DisposableEffect(Unit) {
+            repo.setGestureConfigHighlight(true)
+            onDispose { repo.setGestureConfigHighlight(false) }
+        }
         var creating by remember { mutableStateOf(false) }
         var editing by remember { mutableStateOf<GestureEntity?>(null) }
 
@@ -120,9 +127,6 @@ class GestureAreaActivity : ComponentActivity() {
                 modifier = Modifier.padding(bottom = 8.dp)
             )
 
-                    ToggleRow("Match mirrored gestures", config.matchMirrored) {
-                        update(config.copy(matchMirrored = it))
-                    }
                     ToggleRow(
                         "Hide while a physical keyboard is connected",
                         config.hideWithKeyboard
@@ -139,7 +143,7 @@ class GestureAreaActivity : ComponentActivity() {
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Trigger areas", style = MaterialTheme.typography.titleMedium)
                             Text(
-                                "Each handle can sit on either edge. Bind one to " +
+                                "Each handle sits on an edge (Mirror puts it on both). Bind one to " +
                                     "contexts and it only recognizes those contexts' " +
                                     "gestures; unbound handles use the active context.",
                                 style = MaterialTheme.typography.bodySmall,
@@ -150,7 +154,11 @@ class GestureAreaActivity : ComponentActivity() {
                             val last = config.triggers.lastOrNull()
                             update(config.copy(triggers = config.triggers + KeyShortcutRepository.GestureTrigger(
                                 id = repo.newGestureTriggerId(),
-                                leftSide = last?.let { !it.leftSide } ?: false,
+                                side = if (last?.side == KeyShortcutRepository.GestureSide.RIGHT) {
+                                    KeyShortcutRepository.GestureSide.LEFT
+                                } else {
+                                    KeyShortcutRepository.GestureSide.RIGHT
+                                },
                                 positionPercent = last?.positionPercent ?: 50,
                                 lengthDp = last?.lengthDp ?: 140,
                                 thicknessDp = last?.thicknessDp ?: 10,
@@ -331,16 +339,18 @@ class GestureAreaActivity : ComponentActivity() {
                         modifier = Modifier.weight(1f)
                     )
                     SingleChoiceSegmentedButtonRow {
-                        SegmentedButton(
-                            selected = trigger.leftSide,
-                            onClick = { onChange(trigger.copy(leftSide = true)) },
-                            shape = SegmentedButtonDefaults.itemShape(0, 2)
-                        ) { Text("Left") }
-                        SegmentedButton(
-                            selected = !trigger.leftSide,
-                            onClick = { onChange(trigger.copy(leftSide = false)) },
-                            shape = SegmentedButtonDefaults.itemShape(1, 2)
-                        ) { Text("Right") }
+                        val sides = listOf(
+                            KeyShortcutRepository.GestureSide.LEFT to "Left",
+                            KeyShortcutRepository.GestureSide.RIGHT to "Right",
+                            KeyShortcutRepository.GestureSide.MIRROR to "Mirror"
+                        )
+                        sides.forEachIndexed { i, (side, label) ->
+                            SegmentedButton(
+                                selected = trigger.side == side,
+                                onClick = { onChange(trigger.copy(side = side)) },
+                                shape = SegmentedButtonDefaults.itemShape(i, sides.size)
+                            ) { Text(label) }
+                        }
                     }
                     IconButton(onClick = onDelete) {
                         Icon(Icons.Filled.Close, contentDescription = "Remove area")

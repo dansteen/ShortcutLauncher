@@ -105,6 +105,8 @@ class KeyShortcutService : AccessibilityService() {
     private var activeContextId: Long? = null
     private var matchMirrored: Boolean = true
     private var hideInFullscreen: Boolean = false
+    /** Config screen open: paint the gesture handles loud. */
+    private var highlightGestures: Boolean = false
     /** The foreground app has hidden the status bar (immersive video/game). */
     private var fullscreenApp: Boolean = false
     private var fullscreenProbe: View? = null
@@ -166,6 +168,14 @@ class KeyShortcutService : AccessibilityService() {
                 matchMirrored = it.matchMirrored
                 hideInFullscreen = it.hideInFullscreen
                 applyGestureArea(it)
+            }
+        }
+        scope.launch {
+            repo.gestureConfigHighlight.collect {
+                if (highlightGestures != it) {
+                    highlightGestures = it
+                    lastGestureArea?.let { area -> applyGestureArea(area) }
+                }
             }
         }
         val controller = ArcOverlayController(this, scope) { binding ->
@@ -526,22 +536,40 @@ class KeyShortcutService : AccessibilityService() {
         gestureStrips.clear()
         syncFullscreenProbe(windowManager, wanted = config.hideInFullscreen && config.triggers.isNotEmpty())
         if (config.hideWithKeyboard && keyboardPresent) return
-        config.triggers.forEach { addGestureStrip(windowManager, it) }
+        config.triggers.forEach { trigger ->
+            when (trigger.side) {
+                KeyShortcutRepository.GestureSide.LEFT ->
+                    addGestureStrip(windowManager, trigger, leftSide = true)
+                KeyShortcutRepository.GestureSide.RIGHT ->
+                    addGestureStrip(windowManager, trigger, leftSide = false)
+                KeyShortcutRepository.GestureSide.MIRROR -> {
+                    addGestureStrip(windowManager, trigger, leftSide = true)
+                    addGestureStrip(windowManager, trigger, leftSide = false)
+                }
+            }
+        }
         updateLockVisibility()
     }
 
     @SuppressLint("ClickableViewAccessibility")
     private fun addGestureStrip(
         windowManager: WindowManager,
-        trigger: KeyShortcutRepository.GestureTrigger
+        trigger: KeyShortcutRepository.GestureTrigger,
+        leftSide: Boolean
     ) {
         val density = resources.displayMetrics.density
         // A see-through box with a light outline: the handle marks its
-        // spot without painting over whatever is beneath it.
+        // spot without painting over whatever is beneath it. While the
+        // config screen is open it fills in loud so it can be found.
         val strip = View(this).apply {
             background = GradientDrawable().apply {
-                setColor(0x0AFFFFFF)
-                setStroke((1.5f * density).toInt().coerceAtLeast(1), 0xB0E8E8E8.toInt())
+                if (highlightGestures) {
+                    setColor(0x606750A4)
+                    setStroke((2f * density).toInt(), 0xFFFFFFFF.toInt())
+                } else {
+                    setColor(0x0AFFFFFF)
+                    setStroke((1.5f * density).toInt().coerceAtLeast(1), 0xB0E8E8E8.toInt())
+                }
                 cornerRadius = 6 * density
             }
         }
@@ -580,7 +608,7 @@ class KeyShortcutService : AccessibilityService() {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.TOP or (if (trigger.leftSide) Gravity.START else Gravity.END)
+            gravity = Gravity.TOP or (if (leftSide) Gravity.START else Gravity.END)
             y = (screenHeight * trigger.positionPercent / 100 - lengthPx / 2)
                 .coerceIn(0, maxOf(0, screenHeight - lengthPx))
             spanFullScreen()

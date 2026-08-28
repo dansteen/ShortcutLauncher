@@ -329,9 +329,12 @@ class KeyShortcutRepository private constructor(context: Context) {
      * context is active); an unbound one uses the usual global + active
      * context set.
      */
+    enum class GestureSide { LEFT, RIGHT, MIRROR }
+
     data class GestureTrigger(
         val id: Long,
-        val leftSide: Boolean,
+        /** Which edge the handle sits on; MIRROR places it on both. */
+        val side: GestureSide,
         /** Strip center as a percentage of screen height. */
         val positionPercent: Int,
         val lengthDp: Int,
@@ -340,7 +343,7 @@ class KeyShortcutRepository private constructor(context: Context) {
     ) {
         fun toJson(): JSONObject = JSONObject()
             .put("id", id)
-            .put("left", leftSide)
+            .put("side", side.name)
             .put("position", positionPercent)
             .put("length", lengthDp)
             .put("thickness", thicknessDp)
@@ -349,7 +352,11 @@ class KeyShortcutRepository private constructor(context: Context) {
         companion object {
             fun fromJson(o: JSONObject) = GestureTrigger(
                 id = o.getLong("id"),
-                leftSide = o.optBoolean("left", false),
+                side = o.optString("side").let { name ->
+                    GestureSide.entries.firstOrNull { it.name == name }
+                        ?: if (o.optBoolean("left", false)) GestureSide.LEFT
+                        else GestureSide.RIGHT
+                },
                 positionPercent = o.optInt("position", 50),
                 lengthDp = o.optInt("length", 140),
                 thicknessDp = o.optInt("thickness", 10),
@@ -363,8 +370,8 @@ class KeyShortcutRepository private constructor(context: Context) {
     /** The gesture draw handles the service overlays on screen edges. */
     data class GestureAreaConfig(
         val triggers: List<GestureTrigger>,
-        /** Also match the horizontal mirror of each glyph (left-hand friendly). */
-        val matchMirrored: Boolean,
+        /** Always on since triggers grew sides: match each glyph's horizontal mirror too. */
+        val matchMirrored: Boolean = true,
         /** Remove the handles while a physical keyboard is connected. */
         val hideWithKeyboard: Boolean,
         /** Remove the handles while the foreground app hides the status bar. */
@@ -383,7 +390,6 @@ class KeyShortcutRepository private constructor(context: Context) {
         } ?: legacyTriggers()
         return GestureAreaConfig(
             triggers = triggers,
-            matchMirrored = prefs.getBoolean(PREF_GESTURE_MIRRORED, true),
             hideWithKeyboard = prefs.getBoolean(PREF_GESTURE_HIDE_KB, false),
             hideInFullscreen = prefs.getBoolean(PREF_GESTURE_HIDE_FULLSCREEN, false)
         )
@@ -396,10 +402,10 @@ class KeyShortcutRepository private constructor(context: Context) {
         val thickness = prefs.getInt(PREF_GESTURE_THICKNESS, 10)
         val out = mutableListOf<GestureTrigger>()
         if (prefs.getBoolean(PREF_GESTURE_RIGHT, true)) {
-            out += GestureTrigger(1L, false, position, length, thickness, emptySet())
+            out += GestureTrigger(1L, GestureSide.RIGHT, position, length, thickness, emptySet())
         }
         if (prefs.getBoolean(PREF_GESTURE_LEFT, false)) {
-            out += GestureTrigger(2L, true, position, length, thickness, emptySet())
+            out += GestureTrigger(2L, GestureSide.LEFT, position, length, thickness, emptySet())
         }
         return out
     }
@@ -410,7 +416,6 @@ class KeyShortcutRepository private constructor(context: Context) {
                 PREF_GESTURE_TRIGGERS,
                 JSONArray(config.triggers.map { it.toJson() }).toString()
             )
-            .putBoolean(PREF_GESTURE_MIRRORED, config.matchMirrored)
             .putBoolean(PREF_GESTURE_HIDE_KB, config.hideWithKeyboard)
             .putBoolean(PREF_GESTURE_HIDE_FULLSCREEN, config.hideInFullscreen)
             .apply()
@@ -419,6 +424,17 @@ class KeyShortcutRepository private constructor(context: Context) {
 
     fun newGestureTriggerId(): Long =
         (_gestureArea.value.triggers.maxOfOrNull { it.id } ?: 0L) + 1L
+
+    /**
+     * True while the gesture-area config screen is frontmost: the service
+     * paints the handles loud so they can be found and placed.
+     */
+    private val _gestureConfigHighlight = MutableStateFlow(false)
+    val gestureConfigHighlight: StateFlow<Boolean> = _gestureConfigHighlight
+
+    fun setGestureConfigHighlight(active: Boolean) {
+        _gestureConfigHighlight.value = active
+    }
 
     fun activateContext(contextId: Long?) {
         _activeContextId.value = contextId
