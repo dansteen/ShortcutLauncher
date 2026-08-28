@@ -1128,7 +1128,7 @@ class KeyShortcutService : AccessibilityService() {
             return
         }
         scope.launch {
-            delay(500)
+            delay(250)
             runCatching { windowManager.removeView(view) }
         }
     }
