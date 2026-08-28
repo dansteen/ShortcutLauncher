@@ -339,7 +339,9 @@ class KeyShortcutRepository private constructor(context: Context) {
         val positionPercent: Int,
         val lengthDp: Int,
         val thicknessDp: Int,
-        val contextIds: Set<Long>
+        val contextIds: Set<Long>,
+        /** With bound contexts: also recognize global (no-context) gestures. */
+        val includeGlobal: Boolean = false
     ) {
         fun toJson(): JSONObject = JSONObject()
             .put("id", id)
@@ -348,6 +350,7 @@ class KeyShortcutRepository private constructor(context: Context) {
             .put("length", lengthDp)
             .put("thickness", thicknessDp)
             .put("contexts", JSONArray(contextIds.toList()))
+            .put("global", includeGlobal)
 
         companion object {
             fun fromJson(o: JSONObject) = GestureTrigger(
@@ -362,7 +365,8 @@ class KeyShortcutRepository private constructor(context: Context) {
                 thicknessDp = o.optInt("thickness", 10),
                 contextIds = o.optJSONArray("contexts")?.let { arr ->
                     (0 until arr.length()).map { arr.getLong(it) }.toSet()
-                } ?: emptySet()
+                } ?: emptySet(),
+                includeGlobal = o.optBoolean("global", false)
             )
         }
     }

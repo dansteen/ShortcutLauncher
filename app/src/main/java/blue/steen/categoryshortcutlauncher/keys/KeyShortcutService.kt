@@ -563,19 +563,15 @@ class KeyShortcutService : AccessibilityService() {
         leftSide: Boolean
     ) {
         val density = resources.displayMetrics.density
-        // A see-through box with a light outline: the handle marks its
-        // spot without painting over whatever is beneath it. While the
-        // config screen is open it fills in loud so it can be found.
+        // A see-through trapezoid with a light outline — the long side
+        // hugs the screen edge, the slanted top and bottom make it read as
+        // a tab attached to the side. While the config screen is open it
+        // fills in loud so it can be found.
         val strip = View(this).apply {
-            background = GradientDrawable().apply {
-                if (highlightGestures) {
-                    setColor(0x606750A4)
-                    setStroke((2f * density).toInt(), 0xFFFFFFFF.toInt())
-                } else {
-                    setColor(0x0AFFFFFF)
-                    setStroke((1.5f * density).toInt().coerceAtLeast(1), 0xB0E8E8E8.toInt())
-                }
-                cornerRadius = 6 * density
+            background = if (highlightGestures) {
+                TrapezoidDrawable(leftSide, 0x606750A4, 0xFFFFFFFF.toInt(), 2f * density)
+            } else {
+                TrapezoidDrawable(leftSide, 0x0AFFFFFF, 0xB0E8E8E8.toInt(), 1.5f * density)
             }
         }
         val stroke = mutableListOf<GestureGlyphs.Point>()
@@ -990,13 +986,18 @@ class KeyShortcutService : AccessibilityService() {
             }
             return
         }
-        // A trigger bound to contexts only knows those contexts' gestures;
-        // an unbound one sees global gestures plus the active context's.
+        // A trigger bound to contexts (or explicitly to Global) only knows
+        // that selection's gestures; an unbound one sees global gestures
+        // plus the active context's.
         val bound = trigger.contextIds
         val active = activeContextId
         val candidates = gestureCandidates.filter { (binding, _) ->
-            if (bound.isEmpty()) binding.contextId == null || binding.contextId == active
-            else binding.contextId in bound
+            if (bound.isEmpty() && !trigger.includeGlobal) {
+                binding.contextId == null || binding.contextId == active
+            } else {
+                (binding.contextId == null && trigger.includeGlobal) ||
+                    binding.contextId in bound
+            }
         }
         val ranked = GestureGlyphs.rank(stroke, candidates, matchMirrored)
         val best = ranked.firstOrNull()
@@ -1016,6 +1017,70 @@ class KeyShortcutService : AccessibilityService() {
         // A gesture ends with the finger somewhere: anchor any shown arc there.
         val last = stroke.lastOrNull()
         runAction(best.binding, last?.let { PointF(it.x, it.y) })
+    }
+
+    /**
+     * The gesture handle's shape: a trapezoid whose long side hugs the
+     * screen edge, tapering toward the screen so it reads as a tab
+     * attached to the side.
+     */
+    private class TrapezoidDrawable(
+        private val leftSide: Boolean,
+        fillColor: Int,
+        strokeColor: Int,
+        strokeWidthPx: Float
+    ) : android.graphics.drawable.Drawable() {
+        private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = fillColor
+        }
+        private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = strokeColor
+            strokeWidth = strokeWidthPx
+            pathEffect = android.graphics.CornerPathEffect(strokeWidthPx * 2)
+        }
+        private val path = Path()
+
+        override fun onBoundsChange(bounds: Rect) {
+            val w = bounds.width().toFloat()
+            val h = bounds.height().toFloat()
+            // The slanted run of the taper: enough to look attached, never
+            // eating more than a quarter of the length per end.
+            val slant = minOf(w * 1.2f, h / 4f)
+            val inset = stroke.strokeWidth / 2f
+            path.reset()
+            if (leftSide) {
+                path.moveTo(bounds.left - stroke.strokeWidth, bounds.top + inset)
+                path.lineTo(bounds.right - inset, bounds.top + slant)
+                path.lineTo(bounds.right - inset, bounds.bottom - slant)
+                path.lineTo(bounds.left - stroke.strokeWidth, bounds.bottom - inset)
+            } else {
+                path.moveTo(bounds.right + stroke.strokeWidth, bounds.top + inset)
+                path.lineTo(bounds.left + inset, bounds.top + slant)
+                path.lineTo(bounds.left + inset, bounds.bottom - slant)
+                path.lineTo(bounds.right + stroke.strokeWidth, bounds.bottom - inset)
+            }
+            path.close()
+        }
+
+        override fun draw(canvas: Canvas) {
+            canvas.drawPath(path, fill)
+            canvas.drawPath(path, stroke)
+        }
+
+        override fun setAlpha(alpha: Int) {
+            fill.alpha = alpha
+            stroke.alpha = alpha
+        }
+
+        override fun setColorFilter(colorFilter: android.graphics.ColorFilter?) {
+            fill.colorFilter = colorFilter
+            stroke.colorFilter = colorFilter
+        }
+
+        @Deprecated("Deprecated in Java")
+        override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
     }
 
     /** Trail rendering for an in-progress gesture. */

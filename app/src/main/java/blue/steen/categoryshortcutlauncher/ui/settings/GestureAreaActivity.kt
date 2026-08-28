@@ -390,21 +390,22 @@ class GestureAreaActivity : ComponentActivity() {
                         ) { onChange(trigger.copy(thicknessDp = it.toInt())) }
                     )
                 )
+                val unbound = trigger.contextIds.isEmpty() && !trigger.includeGlobal
                 Text(
-                    if (trigger.contextIds.isEmpty()) "Contexts — any (global + active)"
+                    if (unbound) "Contexts — any (global + active)"
                     else "Contexts — only the selected",
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.padding(top = 4.dp)
                 )
-                if (contexts.isEmpty()) {
-                    Text(
-                        "No contexts defined yet.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.outline
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = trigger.includeGlobal,
+                        onClick = {
+                            onChange(trigger.copy(includeGlobal = !trigger.includeGlobal))
+                        },
+                        label = { Text("Global") }
                     )
-                } else {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        contexts.forEach { ctx ->
+                    contexts.forEach { ctx ->
                             val selected = ctx.id in trigger.contextIds
                             FilterChip(
                                 selected = selected,
@@ -414,9 +415,8 @@ class GestureAreaActivity : ComponentActivity() {
                                         else trigger.contextIds + ctx.id
                                     ))
                                 },
-                                label = { Text(ctx.name) }
-                            )
-                        }
+                            label = { Text(ctx.name) }
+                        )
                     }
                 }
             }
