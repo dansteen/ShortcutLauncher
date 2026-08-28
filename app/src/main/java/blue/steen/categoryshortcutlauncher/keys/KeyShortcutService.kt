@@ -105,8 +105,6 @@ class KeyShortcutService : AccessibilityService() {
     private var activeContextId: Long? = null
     private var matchMirrored: Boolean = true
     private var hideInFullscreen: Boolean = false
-    /** Config screen open: paint the gesture handles loud. */
-    private var highlightGestures: Boolean = false
     /** Screen bounds the overlays were last laid out against. */
     private var lastLayoutBounds: Rect? = null
     /** The foreground app has hidden the status bar (immersive video/game). */
@@ -172,14 +170,6 @@ class KeyShortcutService : AccessibilityService() {
                 matchMirrored = it.matchMirrored
                 hideInFullscreen = it.hideInFullscreen
                 applyGestureArea(it)
-            }
-        }
-        scope.launch {
-            repo.gestureConfigHighlight.collect {
-                if (highlightGestures != it) {
-                    highlightGestures = it
-                    lastGestureArea?.let { area -> applyGestureArea(area) }
-                }
             }
         }
         val controller = ArcOverlayController(this, scope) { binding ->
@@ -565,14 +555,9 @@ class KeyShortcutService : AccessibilityService() {
         val density = resources.displayMetrics.density
         // A see-through trapezoid with a light outline — the long side
         // hugs the screen edge, the slanted top and bottom make it read as
-        // a tab attached to the side. While the config screen is open it
-        // fills in loud so it can be found.
+        // a tab attached to the side.
         val strip = View(this).apply {
-            background = if (highlightGestures) {
-                TrapezoidDrawable(leftSide, 0x606750A4, 0xFFFFFFFF.toInt(), 2f * density)
-            } else {
-                TrapezoidDrawable(leftSide, 0x0AFFFFFF, 0xB0E8E8E8.toInt(), 1.5f * density)
-            }
+            background = TrapezoidDrawable(leftSide, 0x0AFFFFFF, 0xB0E8E8E8.toInt(), 1.5f * density)
         }
         val stroke = mutableListOf<GestureGlyphs.Point>()
         strip.setOnTouchListener { _, event ->

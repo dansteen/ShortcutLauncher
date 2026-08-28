@@ -429,16 +429,6 @@ class KeyShortcutRepository private constructor(context: Context) {
     fun newGestureTriggerId(): Long =
         (_gestureArea.value.triggers.maxOfOrNull { it.id } ?: 0L) + 1L
 
-    /**
-     * True while the gesture-area config screen is frontmost: the service
-     * paints the handles loud so they can be found and placed.
-     */
-    private val _gestureConfigHighlight = MutableStateFlow(false)
-    val gestureConfigHighlight: StateFlow<Boolean> = _gestureConfigHighlight
-
-    fun setGestureConfigHighlight(active: Boolean) {
-        _gestureConfigHighlight.value = active
-    }
 
     fun activateContext(contextId: Long?) {
         _activeContextId.value = contextId
