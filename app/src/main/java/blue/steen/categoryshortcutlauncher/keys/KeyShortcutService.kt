@@ -133,8 +133,10 @@ class KeyShortcutService : AccessibilityService() {
 
     /** Lock/unlock transitions, to keep activation surfaces off the keyguard. */
     private val lockStateReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) =
+        override fun onReceive(context: Context?, intent: Intent?) {
+            refreshFullscreenState()
             updateLockVisibility()
+        }
     }
 
     override fun onServiceConnected() {
@@ -642,20 +644,14 @@ class KeyShortcutService : AccessibilityService() {
             }
             return
         }
+        refreshFullscreenState()
         if (fullscreenProbe != null) return
         val probe = View(this)
+        // Dispatch to this window is unreliable on One UI (often exactly one
+        // delivery, at attach): treat it as just another nudge to re-read
+        // the authoritative state.
         probe.setOnApplyWindowInsetsListener { _, insets ->
-            val hidden = if (Build.VERSION.SDK_INT >= 30) {
-                !insets.isVisible(WindowInsets.Type.statusBars())
-            } else {
-                @Suppress("DEPRECATION")
-                insets.systemWindowInsetTop == 0
-            }
-            Log.d(TAG, "fullscreen probe: statusBarHidden=$hidden")
-            if (hidden != fullscreenApp) {
-                fullscreenApp = hidden
-                updateLockVisibility()
-            }
+            refreshFullscreenState()
             insets
         }
         val params = WindowManager.LayoutParams(
@@ -735,6 +731,25 @@ class KeyShortcutService : AccessibilityService() {
             addArcFloatIcon(windowManager, config, rootArcId)
         }
         updateLockVisibility()
+    }
+
+    /**
+     * Re-reads whether the foreground app is hiding the status bar from the
+     * window manager's current metrics — the server truth, independent of
+     * insets dispatch (which One UI delivers to overlay windows at most
+     * once). Nudged by accessibility window-state events, lock/unlock
+     * transitions, and whatever insets dispatch does arrive.
+     */
+    private fun refreshFullscreenState() {
+        val hidden = hideInFullscreen && Build.VERSION.SDK_INT >= 30 &&
+            !(getSystemService(WINDOW_SERVICE) as WindowManager)
+                .currentWindowMetrics.windowInsets
+                .isVisible(WindowInsets.Type.statusBars())
+        if (hidden != fullscreenApp) {
+            Log.d(TAG, "fullscreen state -> statusBarHidden=$hidden")
+            fullscreenApp = hidden
+            updateLockVisibility()
+        }
     }
 
     /**
@@ -1095,7 +1110,11 @@ class KeyShortcutService : AccessibilityService() {
         lastArcArea?.let { applyArcArea(it) }
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            refreshFullscreenState()
+        }
+    }
 
     override fun onInterrupt() = Unit
 

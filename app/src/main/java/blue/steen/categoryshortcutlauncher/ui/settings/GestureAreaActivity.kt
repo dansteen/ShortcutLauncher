@@ -36,6 +36,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -93,10 +96,23 @@ class GestureAreaActivity : ComponentActivity() {
             } ?: "")
         var config by remember { mutableStateOf(repo.gestureArea.value) }
         // Paint the live handles loud while this screen is up, so they can
-        // be found and positioned against the real screen.
-        DisposableEffect(Unit) {
-            repo.setGestureConfigHighlight(true)
-            onDispose { repo.setGestureConfigHighlight(false) }
+        // be found and positioned against the real screen. Tied to
+        // START/STOP, not composition: a home-press must un-highlight even
+        // though the backgrounded activity keeps its composition.
+        val highlightLifecycleOwner = LocalLifecycleOwner.current
+        DisposableEffect(highlightLifecycleOwner) {
+            val observer = LifecycleEventObserver { _, event ->
+                when (event) {
+                    Lifecycle.Event.ON_START -> repo.setGestureConfigHighlight(true)
+                    Lifecycle.Event.ON_STOP -> repo.setGestureConfigHighlight(false)
+                    else -> {}
+                }
+            }
+            highlightLifecycleOwner.lifecycle.addObserver(observer)
+            onDispose {
+                highlightLifecycleOwner.lifecycle.removeObserver(observer)
+                repo.setGestureConfigHighlight(false)
+            }
         }
         var creating by remember { mutableStateOf(false) }
         var editing by remember { mutableStateOf<GestureEntity?>(null) }
