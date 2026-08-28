@@ -338,7 +338,12 @@ class GestureAreaActivity : ComponentActivity() {
                         style = MaterialTheme.typography.titleSmall,
                         modifier = Modifier.weight(1f)
                     )
-                    SingleChoiceSegmentedButtonRow {
+                    IconButton(onClick = onDelete) {
+                        Icon(Icons.Filled.Close, contentDescription = "Remove area")
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                         val sides = listOf(
                             KeyShortcutRepository.GestureSide.LEFT to "Left",
                             KeyShortcutRepository.GestureSide.RIGHT to "Right",
@@ -351,9 +356,6 @@ class GestureAreaActivity : ComponentActivity() {
                                 shape = SegmentedButtonDefaults.itemShape(i, sides.size)
                             ) { Text(label) }
                         }
-                    }
-                    IconButton(onClick = onDelete) {
-                        Icon(Icons.Filled.Close, contentDescription = "Remove area")
                     }
                 }
                 SliderGrid(

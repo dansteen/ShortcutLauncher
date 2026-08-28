@@ -651,6 +651,7 @@ class KeyShortcutService : AccessibilityService() {
                 @Suppress("DEPRECATION")
                 insets.systemWindowInsetTop == 0
             }
+            Log.d(TAG, "fullscreen probe: statusBarHidden=$hidden")
             if (hidden != fullscreenApp) {
                 fullscreenApp = hidden
                 updateLockVisibility()
@@ -663,7 +664,13 @@ class KeyShortcutService : AccessibilityService() {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
             PixelFormat.TRANSLUCENT
-        ).apply { gravity = Gravity.TOP or Gravity.START }
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            // Without this the window fits (consumes) the system bars, and
+            // the insets it receives no longer carry their visibility —
+            // it would read "hidden" forever.
+            spanFullScreen()
+        }
         try {
             windowManager.addView(probe, params)
             fullscreenProbe = probe
