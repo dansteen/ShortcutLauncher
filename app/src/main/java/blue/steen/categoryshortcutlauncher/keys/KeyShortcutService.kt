@@ -107,6 +107,8 @@ class KeyShortcutService : AccessibilityService() {
     private var hideInFullscreen: Boolean = false
     /** Config screen open: paint the gesture handles loud. */
     private var highlightGestures: Boolean = false
+    /** Screen bounds the overlays were last laid out against. */
+    private var lastLayoutBounds: Rect? = null
     /** The foreground app has hidden the status bar (immersive video/game). */
     private var fullscreenApp: Boolean = false
     private var fullscreenProbe: View? = null
@@ -533,6 +535,7 @@ class KeyShortcutService : AccessibilityService() {
      */
     private fun applyGestureArea(config: KeyShortcutRepository.GestureAreaConfig) {
         lastGestureArea = config
+        lastLayoutBounds = screenBounds
         val windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         gestureStrips.forEach { runCatching { windowManager.removeView(it) } }
         gestureStrips.clear()
@@ -1113,6 +1116,17 @@ class KeyShortcutService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             refreshFullscreenState()
+            // A rotation the service missed (restart races, One UI display
+            // swaps) leaves the overlays laid out for the wrong bounds:
+            // catch it on the next window event and re-place everything.
+            val bounds = screenBounds
+            if (lastLayoutBounds != null && lastLayoutBounds != bounds) {
+                Log.d(TAG, "screen bounds changed ($lastLayoutBounds -> $bounds), re-applying overlays")
+                arcController?.hide()
+                hideGestureCanvas()
+                lastGestureArea?.let { applyGestureArea(it) }
+                lastArcArea?.let { applyArcArea(it) }
+            }
         }
     }
 
