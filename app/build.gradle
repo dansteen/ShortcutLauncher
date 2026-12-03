@@ -93,15 +93,3 @@ dependencies {
     ksp 'androidx.room:room-compiler:2.6.1'
 
 }
-
-// Every debug build also lands in the Dropbox share (sideloading the
-// devices without a cable). Skipped quietly on machines without it.
-def dropboxApkDir = file('/Users/danielsteen/Library/CloudStorage/Dropbox/Apps/DirectLauncher')
-tasks.register('copyApkToDropbox', Copy) {
-    onlyIf { dropboxApkDir.parentFile?.isDirectory() }
-    from(layout.buildDirectory.file('outputs/apk/debug/app-debug.apk'))
-    into(dropboxApkDir)
-}
-afterEvaluate {
-    tasks.named('assembleDebug').configure { finalizedBy('copyApkToDropbox') }
-}
