@@ -23,6 +23,7 @@ import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.os.Process
 import android.provider.Settings
 import android.util.Log
@@ -55,6 +56,7 @@ import kotlinx.coroutines.launch
  * Matched combos run their bound action; everything else passes through.
  */
 private const val TAG = "KeyShortcutService"
+private const val LOCK_RECHECK_MS = 600L
 
 /**
  * Opens system settings as close to this app's accessibility toggle as the
@@ -124,6 +126,14 @@ class KeyShortcutService : AccessibilityService() {
 
     private val inputManager by lazy { getSystemService(INPUT_SERVICE) as InputManager }
     private val keyguardManager by lazy { getSystemService(KEYGUARD_SERVICE) as KeyguardManager }
+    /**
+     * The display is on and interactive. Tracked from the screen broadcasts
+     * rather than read from the keyguard: at SCREEN_OFF the keyguard has
+     * usually not engaged yet (and with a lock delay may not for a while),
+     * which used to leave every overlay window up over the dark screen and
+     * the always-on display.
+     */
+    private var screenOn = true
 
     private val inputDeviceListener = object : InputManager.InputDeviceListener {
         override fun onInputDeviceAdded(deviceId: Int) = refreshKeyboardPresence()
@@ -134,8 +144,16 @@ class KeyShortcutService : AccessibilityService() {
     /** Lock/unlock transitions, to keep activation surfaces off the keyguard. */
     private val lockStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
+            screenOn = intent?.action != Intent.ACTION_SCREEN_OFF
+            if (!screenOn) hideGestureCanvas()
             refreshFullscreenState()
             updateLockVisibility()
+            // The keyguard can settle a beat after the broadcast (waking
+            // straight onto the lock screen): look once more.
+            scope.launch {
+                delay(LOCK_RECHECK_MS)
+                updateLockVisibility()
+            }
         }
     }
 
@@ -186,6 +204,7 @@ class KeyShortcutService : AccessibilityService() {
             repo.observeArcs().collect { controller.arcsById = it.associateBy { a -> a.id } }
         }
         keyboardPresent = physicalKeyboardPresent()
+        screenOn = (getSystemService(POWER_SERVICE) as PowerManager).isInteractive
         inputManager.registerInputDeviceListener(inputDeviceListener, null)
         registerReceiver(
             lockStateReceiver,
@@ -737,13 +756,16 @@ class KeyShortcutService : AccessibilityService() {
     }
 
     /**
-     * No activation surface has any business being visible on the keyguard:
-     * the floating icon, the arc edge strips, and the gesture handles all
-     * hide while locked (and any open arc is dropped).
+     * No activation surface has any business being visible on the keyguard
+     * or while the screen is off: the floating icon, the arc edge strips,
+     * and the gesture handles all hide (and any open arc is dropped). GONE
+     * on a window's root view releases its surface, so nothing of ours is
+     * left on the display for the always-on screen or a powered-down panel.
      */
     private fun updateLockVisibility() {
         val visibility =
-            if (keyguardManager.isKeyguardLocked) View.GONE else View.VISIBLE
+            if (!screenOn || keyguardManager.isKeyguardLocked) View.GONE else View.VISIBLE
+        fullscreenProbe?.visibility = visibility
         arcFloatIcon?.visibility = visibility
         arcStrips.forEach { it.visibility = visibility }
         val gestureVisibility =
@@ -1166,6 +1188,10 @@ class KeyShortcutService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             refreshFullscreenState()
+            // The keyguard coming up or going away is a window change too,
+            // and it does not always come with a screen broadcast (lock
+            // delay expiring, folding onto the cover screen).
+            updateLockVisibility()
             // A rotation the service missed (restart races, One UI display
             // swaps) leaves the overlays laid out for the wrong bounds:
             // catch it on the next window event and re-place everything.
