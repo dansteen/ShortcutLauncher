@@ -29,6 +29,8 @@ abstract class LauncherDatabase : RoomDatabase() {
 
     abstract fun keyDao(): KeyDao
 
+    abstract fun syncDao(): blue.steen.categoryshortcutlauncher.sync.SyncDao
+
     companion object {
         private val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {

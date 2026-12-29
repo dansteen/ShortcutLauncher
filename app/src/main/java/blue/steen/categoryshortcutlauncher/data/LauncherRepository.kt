@@ -241,6 +241,13 @@ class LauncherRepository private constructor(context: Context) {
         if (orphanedShortcuts.isNotEmpty()) dao.deleteItems(orphanedShortcuts)
     }
 
+    /**
+     * Runs [block] while the installed-apps reconciliation is held off, so
+     * a settings-sync import never interleaves with it.
+     */
+    suspend fun <T> withInventoryLock(block: suspend () -> T): T =
+        syncMutex.withLock { block() }
+
     private suspend fun ensureRegion(
         categoryKey: String,
         kind: String,

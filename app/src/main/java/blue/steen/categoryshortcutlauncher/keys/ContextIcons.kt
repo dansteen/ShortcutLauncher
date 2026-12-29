@@ -72,6 +72,27 @@ object ContextIcons {
         return BitmapFactory.decodeFile(file.absolutePath)
     }
 
+    /** The backing file's name for a "file:" icon; null for emoji/null. */
+    fun fileName(icon: String?): String? =
+        if (isFile(icon)) icon!!.removePrefix(FILE_PREFIX) else null
+
+    /** Raw PNG bytes of a stored icon file (settings sync carries them along). */
+    fun readFile(context: Context, name: String): ByteArray? = try {
+        File(File(context.filesDir, DIR), File(name).name).takeIf { it.isFile }?.readBytes()
+    } catch (e: Exception) {
+        null
+    }
+
+    /** Stores icon bytes under [name] (only its last path segment is used). */
+    fun writeFile(context: Context, name: String, bytes: ByteArray) {
+        val dir = File(context.filesDir, DIR).apply { mkdirs() }
+        File(dir, File(name).name).writeBytes(bytes)
+    }
+
+    fun deleteFile(context: Context, name: String) {
+        File(File(context.filesDir, DIR), File(name).name).delete()
+    }
+
     /** No-op for emoji/null; removes the backing file for "file:" icons. */
     fun delete(context: Context, icon: String?) {
         if (!isFile(icon)) return

@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.BubbleChart
 import androidx.compose.material.icons.filled.Gesture
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Keyboard
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.KeyboardCommandKey
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Tune
@@ -171,6 +172,14 @@ class SettingsActivity : ComponentActivity() {
                 subtitle = "System layouts, including Caps Lock as Escape"
             ) {
                 startActivity(Intent(Settings.ACTION_HARD_KEYBOARD_SETTINGS))
+            }
+
+            SettingsRow(
+                icon = Icons.Filled.Sync,
+                title = "Sync",
+                subtitle = "Share shortcuts and layout across devices through Dropbox"
+            ) {
+                startActivity(Intent(this@SettingsActivity, SyncActivity::class.java))
             }
 
             SettingsRow(
