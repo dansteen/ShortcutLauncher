@@ -149,6 +149,42 @@ class VoiceActivity : ComponentActivity() {
 
             HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
 
+            Text("Names I use", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "People, accounts, sites and products you say often, one per line. They help the speech " +
+                    "service hear them correctly and are sent with each instruction, like the list of your apps.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.outline
+            )
+            var names by remember { mutableStateOf(settings.manualNames()) }
+            OutlinedTextField(
+                value = names,
+                onValueChange = {
+                    names = it
+                    settings.setManualNames(it)
+                },
+                label = { Text("Names") },
+                minLines = 2,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp)
+            )
+            var learned by remember { mutableStateOf(settings.learnedNames()) }
+            Text(
+                if (learned.isEmpty()) "Names picked up from finished instructions will show here."
+                else "Picked up from use: " + learned.joinToString(", "),
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(top = 8.dp)
+            )
+            if (learned.isNotEmpty()) {
+                TextButton(onClick = {
+                    settings.forgetLearnedNames()
+                    learned = emptyList()
+                }) { Text("Forget picked-up names") }
+            }
+
+            HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
+
             Text("Model", style = MaterialTheme.typography.titleMedium)
             Text(
                 "Each step shows how long it took, so you can compare.",

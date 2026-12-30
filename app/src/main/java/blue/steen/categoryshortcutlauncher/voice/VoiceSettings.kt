@@ -76,7 +76,29 @@ class VoiceSettings private constructor(context: Context) {
         prefs.edit().putString("used_apps", next.joinToString("\n")).apply()
     }
 
+    /** Names typed into settings, one per line or separated by commas. */
+    fun manualNames(): String = prefs.getString("names", "") ?: ""
+
+    fun setManualNames(text: String) = prefs.edit().putString("names", text).apply()
+
+    /** Names picked up from finished instructions, most recent first. */
+    fun learnedNames(): List<String> =
+        (prefs.getString("learned_names", "") ?: "").split('\n').filter { it.isNotBlank() }
+
+    fun noteNames(names: List<String>) {
+        if (names.isEmpty()) return
+        val next = (names + learnedNames()).distinctBy { it.lowercase() }.take(LEARNED_NAMES)
+        prefs.edit().putString("learned_names", next.joinToString("\n")).apply()
+    }
+
+    fun forgetLearnedNames() = prefs.edit().remove("learned_names").apply()
+
+    /** Every name known, the ones typed in by hand first. */
+    fun names(): List<String> =
+        (VoiceGuard.parseNames(manualNames()) + learnedNames()).distinctBy { it.lowercase() }
+
     companion object {
+        private const val LEARNED_NAMES = 40
         private const val USED_APPS = 30
         @Volatile private var instance: VoiceSettings? = null
         fun get(context: Context): VoiceSettings =

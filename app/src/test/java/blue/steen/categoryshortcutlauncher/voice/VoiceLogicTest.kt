@@ -362,7 +362,7 @@ class VoiceLogicTest {
     @Test
     fun expectedWordsPutUsedAppsFirstAndStayWithinTheBudget() {
         val apps = listOf("Brave", "Calendar", "Gmail", "A Very Long App Name Indeed") + (1..60).map { "App$it" }
-        val terms = VoiceGuard.keyterms(listOf("Gmail", "Uninstalled"), listOf("Brave"), apps)
+        val terms = VoiceGuard.keyterms(emptyList(), listOf("Gmail", "Uninstalled"), listOf("Brave"), apps)
         assertEquals(listOf("Gmail", "Brave", "Calendar"), terms.take(3))
         assertEquals(40, terms.size)
         assertFalse(terms.contains("Uninstalled"))
@@ -371,5 +371,65 @@ class VoiceLogicTest {
         assertTrue(url.contains("&endpointing=600"))
         assertTrue(url.endsWith("&keyterm=Brave&keyterm=Google%20Maps"))
         assertFalse(Transcriber.listenUrl(emptyList()).contains("keyterm"))
+    }
+
+    @Test
+    fun aPartlyShownListSaysWhichRowsAreInView() {
+        val lines = listOf(
+            NodeLine(1, 0, "RecyclerView", rows = 215, columns = 1, scrollForward = true, scrollBackward = true),
+            NodeLine(2, 1, "FrameLayout", text = "Stripe", row = 6),
+            NodeLine(3, 2, "ImageView", description = "Add star"),
+            NodeLine(4, 1, "FrameLayout", text = "Julian", row = 9),
+            NodeLine(5, 1, "FrameLayout", text = "Dave", row = 14),
+            NodeLine(6, 1, "FrameLayout", text = "Below the fold", row = 15, offscreen = true),
+            NodeLine(7, 0, "Button", text = "Compose")
+        )
+        val marked = ScreenFormat.withShownRows(lines)
+        assertEquals(6, marked[0].shownFrom)
+        assertEquals(14, marked[0].shownTo)
+        assertTrue(ScreenFormat.line(marked[0]).contains("size:215x1 showing only rows 7-15 (more above and below)"))
+        // A list shown from its first row to its last says nothing extra.
+        val whole = ScreenFormat.withShownRows(
+            listOf(NodeLine(1, 0, "ListView", rows = 2, columns = 1), NodeLine(2, 1, "View", text = "a", row = 0), NodeLine(3, 1, "View", text = "b", row = 1))
+        )
+        assertFalse(ScreenFormat.line(whole[0]).contains("showing"))
+        // At the top of a long list: only "more below".
+        val top = ScreenFormat.withShownRows(
+            listOf(NodeLine(1, 0, "ListView", rows = 50, columns = 1, scrollForward = true), NodeLine(2, 1, "View", text = "a", row = 0), NodeLine(3, 1, "View", text = "b", row = 7))
+        )
+        assertTrue(ScreenFormat.line(top[0]).contains("showing only rows 1-8 (more below)"))
+    }
+
+    @Test
+    fun rowsOfAListInsideAnotherAreNotCountedForTheOuterOne() {
+        val lines = listOf(
+            NodeLine(1, 0, "RecyclerView", rows = 30, columns = 1),
+            NodeLine(2, 1, "View", text = "first", row = 0),
+            NodeLine(3, 1, "GridView", rows = 40, columns = 2),
+            NodeLine(4, 2, "View", text = "cell", row = 25),
+            NodeLine(5, 1, "View", text = "second", row = 1)
+        )
+        val marked = ScreenFormat.withShownRows(lines)
+        assertEquals(0, marked[0].shownFrom)
+        assertEquals(1, marked[0].shownTo)
+        assertEquals(25, marked[2].shownFrom)
+    }
+
+    @Test
+    fun namesAreTidiedListedAndLeadTheExpectedWords() {
+        val apps = listOf("Brave", "Gmail", "WhatsApp")
+        assertEquals(
+            listOf("Wife Lady", "Basedash"),
+            VoiceGuard.cleanNames(listOf("Wife Lady", "gmail", " Basedash ", "wife lady", 7, "x", "a name that goes on for far too many words"), apps)
+        )
+        assertEquals(emptyList<String>(), VoiceGuard.cleanNames(null, apps))
+        assertEquals(listOf("Basedash", "Mirage ID", "Wife Lady"), VoiceGuard.parseNames("Basedash, Mirage ID\nWife Lady\n\nbasedash"))
+        val terms = VoiceGuard.keyterms(listOf("Basedash", "Wife Lady"), listOf("Gmail"), listOf("Brave"), apps)
+        assertEquals(listOf("Basedash", "Wife Lady", "Gmail", "Brave", "WhatsApp"), terms)
+        val input = DecisionInput("open base dash", true, "App: Home\n", null, emptyList(), apps = apps, names = listOf("Basedash", "Wife Lady"))
+        val block = VoiceAgent.startingScreenBlock(input)
+        assertTrue(block.contains("NAMES THE USER USES"))
+        assertTrue(block.contains("Basedash, Wife Lady"))
+        assertFalse(VoiceAgent.startingScreenBlock(input.copy(names = emptyList())).contains("NAMES THE USER USES"))
     }
 }

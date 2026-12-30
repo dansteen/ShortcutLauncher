@@ -25,7 +25,10 @@ data class NodeLine(
     val columns: Int = -1,
     /** Position inside a table or list, when the app reports it. */
     val row: Int = -1,
-    val column: Int = -1
+    val column: Int = -1,
+    /** For a list or table only partly in view: the first and last rows that are (from 0). */
+    val shownFrom: Int = -1,
+    val shownTo: Int = -1
 )
 
 /** Everything readable on screen at one moment, plus the live nodes to act on. */
@@ -40,6 +43,23 @@ class ScreenSnapshot(
     val windowsSkipped: Int = 0
 ) {
     fun node(id: Int): AccessibilityNodeInfo? = nodes[id]
+    fun idOf(node: AccessibilityNodeInfo): Int? = nodes.entries.firstOrNull { it.value == node }?.key
+
+    /** The first thing with words inside node [id] that is on screen now: a marker for where it is scrolled to. */
+    fun firstVisibleTextIn(id: Int): String? {
+        val start = lines.indexOfFirst { it.id == id }
+        if (start < 0) return null
+        val depth = lines[start].depth
+        for (i in start + 1 until lines.size) {
+            val line = lines[i]
+            if (line.depth <= depth) break
+            if (!line.offscreen) {
+                line.text.takeIf { it.isNotBlank() }?.let { return it }
+                line.description.takeIf { it.isNotBlank() }?.let { return it }
+            }
+        }
+        return null
+    }
     fun boundsOf(id: Int): Rect? = bounds[id]
     fun line(id: Int): NodeLine? = lines.firstOrNull { it.id == id }
 }
@@ -65,6 +85,13 @@ object ScreenFormat {
             append(" size:").append(if (n.rows >= 0) n.rows.toString() else "?")
             append('x').append(if (n.columns >= 0) n.columns.toString() else "?")
         }
+        // Rows missing from one end only count as "more" when the list can also scroll that way.
+        val above = n.shownFrom > 0 && n.scrollBackward
+        val below = n.shownFrom >= 0 && n.rows > 0 && n.shownTo < n.rows - 1 && n.scrollForward
+        if (above || below) {
+            append(" showing only rows ").append(n.shownFrom + 1).append('-').append(n.shownTo + 1)
+            append(if (above && below) " (more above and below)" else if (above) " (more above)" else " (more below)")
+        }
         if (n.row >= 0) append(" r").append(n.row + 1)
         if (n.column >= 0) append(" c").append(n.column + 1)
         if (n.clickable) append(" clickable")
@@ -79,6 +106,39 @@ object ScreenFormat {
         }
         if (n.focused) append(" focused")
         if (n.offscreen) append(" offscreen")
+    }
+
+    /**
+     * Marks each list or table that is only partly in view with the rows that
+     * are, worked out from the row numbers its visible items report. Without
+     * this a scrolled list reads as if it started at its first visible row.
+     */
+    fun withShownRows(lines: List<NodeLine>): List<NodeLine> {
+        val out = lines.toMutableList()
+        for (i in lines.indices) {
+            val list = lines[i]
+            if (list.rows <= 0) continue
+            var from = Int.MAX_VALUE
+            var to = -1
+            var nested = Int.MAX_VALUE
+            for (j in i + 1 until lines.size) {
+                val item = lines[j]
+                if (item.depth <= list.depth) break
+                // Rows of a list inside this one are counted for that list, not this one.
+                if (item.depth <= nested) nested = Int.MAX_VALUE
+                if (nested != Int.MAX_VALUE) continue
+                if (item.rows >= 0 || item.columns >= 0) {
+                    nested = item.depth
+                    continue
+                }
+                if (item.row >= 0 && !item.offscreen) {
+                    from = minOf(from, item.row)
+                    to = maxOf(to, item.row)
+                }
+            }
+            if (to >= 0) out[i] = list.copy(shownFrom = from, shownTo = to)
+        }
+        return out
     }
 
     fun format(appLabel: String, lines: List<NodeLine>, truncated: Boolean): String = buildString {
@@ -102,6 +162,19 @@ object ScreenReader {
      */
     internal fun isAppContent(windowType: Int, rootPackage: String?): Boolean =
         windowType == AccessibilityWindowInfo.TYPE_APPLICATION && rootPackage != null
+
+    /** The root of every app window on screen, topmost first. */
+    fun roots(service: AccessibilityService): List<AccessibilityNodeInfo> {
+        val roots = mutableListOf<AccessibilityNodeInfo>()
+        runCatching {
+            service.windows.sortedByDescending { it.layer }.forEach { window ->
+                val root = window.root
+                if (isAppContent(window.type, root?.packageName?.toString())) roots += root!!
+            }
+        }
+        if (roots.isEmpty()) service.rootInActiveWindow?.let { roots += it }
+        return roots
+    }
 
     fun capture(service: AccessibilityService): ScreenSnapshot {
         val roots = mutableListOf<AccessibilityNodeInfo>()
@@ -180,8 +253,9 @@ object ScreenReader {
             val pm = service.packageManager
             pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
         }.getOrDefault(pkg.ifBlank { "unknown" })
+        val marked = ScreenFormat.withShownRows(lines)
         return ScreenSnapshot(
-            pkg, ScreenFormat.format(label, lines, truncated), lines, nodes, bounds,
+            pkg, ScreenFormat.format(label, marked, truncated), marked, nodes, bounds,
             windowsRead = roots.size, windowsSkipped = skipped
         )
     }

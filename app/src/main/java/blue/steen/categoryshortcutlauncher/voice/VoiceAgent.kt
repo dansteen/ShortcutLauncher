@@ -35,7 +35,9 @@ data class DecisionInput(
     /** The phone's default app for each kind of task ("web browser" to "Brave"). */
     val defaults: Map<String, String> = emptyMap(),
     /** The microphone is open but the user has stopped talking for a moment. */
-    val paused: Boolean = false
+    val paused: Boolean = false,
+    /** Names the user is known to use, correctly spelled. */
+    val names: List<String> = emptyList()
 )
 
 /** The single next step the model chose. */
@@ -166,6 +168,8 @@ class VoiceAgent {
                 input.apps.joinToString(", ") + "\n\n") +
                 (if (input.defaults.isEmpty()) "" else "DEFAULT APPS (what the user means by the kind of app alone):\n" +
                     input.defaults.entries.joinToString("; ") { "${it.key}: ${it.value}" } + "\n\n") +
+                (if (input.names.isEmpty()) "" else "NAMES THE USER USES (correct spellings; the transcript may mishear them):\n" +
+                    input.names.joinToString(", ") + "\n\n") +
                 "STARTING SCREEN (what was open when the user began speaking; \"this page\" and similar refer to it):\n" +
                 input.startingScreen
 
@@ -229,7 +233,8 @@ class VoiceAgent {
             ),
             tool(
                 "type",
-                "Put text into an editable field. Works without tapping the field first.",
+                "Put text into an editable field. It taps the field for you first, so do not spend a step tapping it. " +
+                    "If the result says the tap opened a different screen, type again into the field shown there.",
                 mapOf(
                     "id" to NODE,
                     "text" to mapOf("type" to "string"),
@@ -250,10 +255,15 @@ class VoiceAgent {
             ),
             tool(
                 "scroll",
-                "Scroll a scrollable node to reveal more of it.",
+                "Scroll a scrollable node to reveal more of it. A scroll made only to look around is put back for the user afterwards.",
                 mapOf(
                     "id" to NODE,
-                    "direction" to mapOf("type" to "string", "enum" to listOf("forward", "backward"))
+                    "direction" to mapOf("type" to "string", "enum" to listOf("forward", "backward")),
+                    "stay" to mapOf(
+                        "type" to "boolean",
+                        "description" to "True when the user asked to go to that part of the page or list, " +
+                            "or what you are scrolling to should stay in view for them. Leave out when you are only looking."
+                    )
                 ),
                 listOf("id", "direction")
             ),
@@ -283,7 +293,16 @@ class VoiceAgent {
             tool(
                 "done",
                 "The instruction is carried out as far as it should go, or cannot be. Say in one short sentence what is ready or what stopped you.",
-                mapOf("summary" to mapOf("type" to "string")), listOf("summary")
+                mapOf(
+                    "summary" to mapOf("type" to "string"),
+                    "names" to mapOf(
+                        "type" to "array",
+                        "items" to mapOf("type" to "string"),
+                        "description" to "Proper names the user said in this instruction (people, accounts, sites, products, " +
+                            "channels), each spelled the way the screen showed it. Leave out app names and any name you did not see on screen."
+                    )
+                ),
+                listOf("summary")
             )
         )
 
@@ -304,10 +323,15 @@ What the user is referring to
 "This page", "that table", "the message from Dana" refer to the STARTING SCREEN. Anything on that page counts, including content marked offscreen; when two things fit equally, prefer the one that is not offscreen. Take the actual data (rows, addresses, text) from the screen content you are given; never invent values.
 
 Names
-You are given the list of installed apps. A name the user says that is not in that list is not an app: it is most likely something inside the most relevant app, such as an account, inbox, folder, label, channel, workspace, project or contact. Open that app and look for the name there (account switchers, menus, search) rather than giving up or substituting something else. A kind of app said on its own ("email", "the browser", "messages") means the one named under DEFAULT APPS when that kind is listed there, otherwise the app of that kind from the installed list; if the name just before it is not an app, the two belong together ("the Acme email" is the Acme account in the mail app). An app name or a kind of app is enough to act on: open it at once, even mid-sentence. The only reason to wait on a name is that the user is still speaking and the last words are a name that is not in the list, which may be the start of a longer phrase.
+You are given the list of installed apps. A name the user says that is not in that list is not an app: it is most likely something inside the most relevant app, such as an account, inbox, folder, label, channel, workspace, project or contact. Open that app and look for the name there (account switchers, menus, search) rather than giving up or substituting something else. A kind of app said on its own ("email", "the browser", "messages") means the one named under DEFAULT APPS when that kind is listed there, otherwise the app of that kind from the installed list; if the name just before it is not an app, the two belong together ("the Acme email" is the Acme account in the mail app). An app the user names is enough to act on: open it at once, even mid-sentence. An app they have not named, which you would be choosing for them from the kind of task, can wait: people often say where at the end ("send Sam a message in WhatsApp"), so while they are still speaking call wait, and choose once they pause. Likewise wait while the last words are a name that is not in the list, which may be the start of a longer phrase.
+
+Names reach you spelled by ear. One word may arrive as two ("base dash" for Basedash), two as one, or as a near-sounding word. Prefer the spelling under NAMES THE USER USES or on the screen when one sounds the same. When you search for a name and nothing comes back, try the other spelling before deciding it is not there. A name can also match something that is not shown, such as a page's address rather than its title, so a search box finds things that reading a list cannot.
 
 Pace
 Each call costs the user a second or two, so do not spend calls confirming what you already know. Acting on a node outlines it for the user, so do not highlight something you are about to act on, or something you have just acted on. Once a step has succeeded, do not undo it just to check it; go back only when the screen shows it was the wrong choice or the user says so. As soon as the screen shows what was asked for, call done. If the screen looks unfinished, call look_again instead of acting on it. If the screen says a list or table continues and you need the rest, scroll it.
+
+Whole lists
+"Latest", "newest", "first", "last", "top", "oldest" and the like are claims about the whole list, not the part in view. A list marked "showing only rows", or one that can still scroll toward the end that matters, has not shown you that end: go there first (scroll, or search and read the results from the top), then choose. When the user asked you to find or show something, scroll with stay so it remains in view.
 
 Screen format
 Each line is one node: [id] Role "text" (description) then properties such as clickable, editable, scrollable, checked, focused, offscreen, and for tables and lists their size (rows x columns) and each cell's position (r3 c2). Indentation shows nesting. Ids are only valid for the screen they were listed on, and tool calls always use ids from the CURRENT SCREEN.

@@ -3,7 +3,11 @@ package blue.steen.categoryshortcutlauncher.voice
 import android.Manifest
 import android.accessibilityservice.AccessibilityService
 import android.annotation.SuppressLint
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import androidx.core.content.ContextCompat
 import android.content.pm.PackageManager
 import android.graphics.Canvas
 import android.graphics.Color
@@ -33,6 +37,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 private const val TAG = "VoiceController"
+private const val DEBUG_TAG = "VoiceDebug"
+private const val DEBUG_ACTION = "blue.steen.categoryshortcutlauncher.VOICE_DEBUG"
 
 /**
  * Voice control. A tap on the talk button starts listening and a second tap
@@ -65,7 +71,8 @@ class VoiceController(
     private class Session(
         val starting: ScreenSnapshot,
         val apps: List<String>,
-        val defaults: Map<String, String>
+        val defaults: Map<String, String>,
+        val names: List<String>
     ) {
         var transcript = ""
         var speaking = false
@@ -110,7 +117,40 @@ class VoiceController(
         }
     }
 
+    /**
+     * Test hook for a development machine: runs one step, or reads the screen,
+     * on request. Only the adb shell can send it (it must hold DUMP), so no
+     * other app on the phone can drive this.
+     */
+    private val debugReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            scope.launch {
+                val tool = intent.getStringExtra("tool") ?: "read"
+                val screen = ScreenReader.capture(service)
+                val args = HashMap<String, Any?>()
+                @Suppress("DEPRECATION")
+                intent.extras?.let { extras -> extras.keySet().forEach { args[it] = extras.get(it) } }
+                val result = when (tool) {
+                    "read" -> "${screen.lines.size} nodes"
+                    "restore" -> "restored ${actions.restoreScrolls()}"
+                    "keep" -> { actions.keepScrolls(); "kept" }
+                    "apps" -> "defaults ${actions.defaultApps()} apps ${actions.appNames().size}"
+                    else -> actions.run(Decision(tool, args, 0), screen)
+                }
+                Log.i(DEBUG_TAG, "RESULT $tool: $result")
+                if (tool == "read") screen.text.lines().forEach { Log.i(DEBUG_TAG, "| $it") }
+                Log.i(DEBUG_TAG, "END")
+            }
+        }
+    }
+
     fun start() {
+        runCatching {
+            ContextCompat.registerReceiver(
+                service, debugReceiver, IntentFilter(DEBUG_ACTION),
+                Manifest.permission.DUMP, null, ContextCompat.RECEIVER_EXPORTED
+            )
+        }
         refreshApps()
         scope.launch {
             settings.config.collect {
@@ -132,6 +172,7 @@ class VoiceController(
     fun relayout() = placeButton()
 
     fun destroy() {
+        runCatching { service.unregisterReceiver(debugReceiver) }
         endSession("service stopped")
         button?.let { runCatching { windowManager.removeView(it) } }
         button = null
@@ -263,7 +304,7 @@ class VoiceController(
         val started = SystemClock.elapsedRealtime()
         val log = if (config.recordSessions) SessionLog() else null
         val screen = ScreenReader.capture(service)
-        val s = Session(screen, apps, defaults)
+        val s = Session(screen, apps, defaults, settings.names())
         if (log != null) {
             log.model = config.model.id +
                 if (config.model == VoiceModel.HAIKU && config.skipThinking) " (thinking off)" else ""
@@ -278,7 +319,8 @@ class VoiceController(
                     "windowsRead" to screen.windowsRead,
                     "ownWindowsSkipped" to screen.windowsSkipped,
                     "installedApps" to s.apps.size,
-                    "defaultApps" to s.defaults
+                    "defaultApps" to s.defaults,
+                    "knownNames" to s.names.size
                 )
             )
             s.log = log
@@ -323,7 +365,7 @@ class VoiceController(
         s.lastHeardAt = SystemClock.elapsedRealtime()
         s.paused = false
         val current = s
-        val keyterms = VoiceGuard.keyterms(settings.usedApps(), s.defaults.values, s.apps)
+        val keyterms = VoiceGuard.keyterms(s.names, settings.usedApps(), s.defaults.values, s.apps)
         // Nobody is holding the button down any more, so a forgotten microphone must stop itself.
         silence?.cancel()
         silence = scope.launch {
@@ -498,7 +540,8 @@ class VoiceController(
                         steps = s.steps.toList(),
                         apps = s.apps,
                         defaults = s.defaults,
-                        paused = s.speaking && s.paused
+                        paused = s.speaking && s.paused,
+                        names = s.names
                     )
                 )
             } catch (e: VoiceAgentException) {
@@ -539,6 +582,12 @@ class VoiceController(
                     if (!s.speaking && s.version == version) dismissLater(IDLE_MS)
                 }
                 "done" -> {
+                    // Names used in this instruction, as the screen spelled them, for next time.
+                    val learned = VoiceGuard.cleanNames(decision.args["names"] as? List<*>, s.apps)
+                    settings.noteNames(learned)
+                    entry["namesLearned"] = learned.size
+                    // Anything scrolled just to look around goes back where it was.
+                    if (!s.speaking) entry["scrollsRestored"] = actions.restoreScrolls()
                     log?.step(entry)
                     s.finished = true
                     s.status = decision.string("summary")?.takeIf { it.isNotBlank() } ?: "Done."
@@ -571,6 +620,8 @@ class VoiceController(
                         line.offscreen || rect.isEmpty -> "ok, but it is off screen so the user cannot see the outline"
                         else -> {
                             showHighlight(rect)
+                            // The user is being shown this, so the page stays where it is.
+                            actions.keepScrolls()
                             "ok"
                         }
                     }
@@ -585,6 +636,10 @@ class VoiceController(
                     decision.int("id")?.let { id ->
                         val rect = screen.boundsOf(id)
                         if (rect != null && !rect.isEmpty && screen.line(id)?.offscreen == false) showHighlight(rect)
+                    }
+                    // Leaving this app: first put back anything scrolled only to look around.
+                    if (decision.tool == "open_app" || decision.tool == "home") {
+                        entry["scrollsRestored"] = actions.restoreScrolls()
                     }
                     val acted = SystemClock.elapsedRealtime()
                     val result = actions.run(decision, screen)
@@ -652,6 +707,7 @@ class VoiceController(
             closeLog(it, reason)
             refreshApps()
         }
+        if (actions.hasMoved) scope.launch { actions.restoreScrolls() }
         session = null
         clearHighlight()
         strip?.let { runCatching { windowManager.removeView(it) } }

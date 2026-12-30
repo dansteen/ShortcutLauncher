@@ -14,6 +14,7 @@ import android.os.Bundle
 import android.net.Uri
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import kotlinx.coroutines.delay
 
 /** Code-level limits on what a step may touch, independent of what the model was told. */
 object VoiceGuard {
@@ -74,12 +75,37 @@ object VoiceGuard {
      * voice before, then the default apps, then the rest, within the
      * recogniser's small budget.
      */
-    fun keyterms(used: List<String>, defaults: Collection<String>, apps: List<String>, max: Int = 40): List<String> =
-        (used.filter { it in apps } + defaults + apps)
+    fun keyterms(
+        names: List<String>,
+        used: List<String>,
+        defaults: Collection<String>,
+        apps: List<String>,
+        max: Int = 40
+    ): List<String> =
+        (names.take(NAME_TERMS) + used.filter { it in apps } + defaults + apps)
             .map { it.trim() }
             .filter { it.length in 2..30 && it.split(' ').size <= 3 }
             .distinctBy { it.lowercase() }
             .take(max)
+
+    /** How many of the expected words may be names; the rest are apps. */
+    const val NAME_TERMS = 25
+
+    /**
+     * Names reported at the end of an instruction, tidied before they are
+     * kept: short, a few words at most, and not just an app's name.
+     */
+    fun cleanNames(reported: List<*>?, apps: List<String>): List<String> =
+        reported.orEmpty()
+            .mapNotNull { (it as? String)?.replace('\n', ' ')?.trim() }
+            .filter { it.length in 2..40 && it.split(' ').size <= 4 }
+            .filter { name -> apps.none { it.equals(name, ignoreCase = true) } }
+            .distinctBy { it.lowercase() }
+            .take(8)
+
+    /** A list of names as typed into settings: one per line, or separated by commas. */
+    fun parseNames(text: String): List<String> =
+        text.split('\n', ',').map { it.trim() }.filter { it.isNotEmpty() }.distinctBy { it.lowercase() }
 
     private fun words(text: String): String =
         " " + text.lowercase().split(Regex("[^\\p{L}\\p{N}]+")).filter { it.isNotEmpty() }.joinToString(" ") + " "
@@ -143,7 +169,121 @@ class VoiceActions(private val service: AccessibilityService) {
             ?.takeUnless { it.isEmpty }
     }.getOrNull()
 
-    fun run(decision: Decision, screen: ScreenSnapshot): String = try {
+    // ------------------------------------------------- scrolls made while looking
+
+    /** A list or page this session moved, and how to put it back. */
+    private class Moved(
+        val pkg: String,
+        val viewId: String?,
+        val className: String,
+        val rows: Int,
+        /** Something that was at the top of the view before it moved. */
+        val anchor: String?,
+        /** Scroll steps made: forward counts up, backward down. */
+        var net: Int
+    )
+
+    private val moved = mutableListOf<Moved>()
+
+    val hasMoved: Boolean get() = moved.isNotEmpty()
+
+    private fun matches(m: Moved, node: AccessibilityNodeInfo): Boolean =
+        node.className?.toString().orEmpty() == m.className && node.viewIdResourceName == m.viewId
+
+    private fun scrollParent(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        var parent = node.parent
+        var hops = 0
+        while (parent != null && hops < 40) {
+            if (parent.isScrollable) return parent
+            parent = parent.parent
+            hops++
+        }
+        return null
+    }
+
+    private fun remember(container: AccessibilityNodeInfo, screen: ScreenSnapshot, delta: Int) {
+        val pkg = container.packageName?.toString().orEmpty()
+        val known = moved.firstOrNull { it.pkg == pkg && matches(it, container) }
+        if (known != null) {
+            known.net += delta
+            return
+        }
+        moved += Moved(
+            pkg = pkg,
+            viewId = container.viewIdResourceName,
+            className = container.className?.toString().orEmpty(),
+            rows = container.collectionInfo?.rowCount ?: -1,
+            anchor = screen.idOf(container)?.let { screen.firstVisibleTextIn(it) },
+            net = delta
+        )
+    }
+
+    /** Where things are now is where the user wants them: nothing is put back. */
+    fun keepScrolls() = moved.clear()
+
+    private fun find(root: AccessibilityNodeInfo, test: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue += root
+        var seen = 0
+        while (queue.isNotEmpty() && seen < 4000) {
+            val node = queue.removeFirst()
+            seen++
+            if (test(node)) return node
+            for (i in 0 until node.childCount) {
+                runCatching { node.getChild(i) }.getOrNull()?.let { queue += it }
+            }
+        }
+        return null
+    }
+
+    /**
+     * Puts back every list or page that was scrolled only to look around, as
+     * far as that can be done: each must still be on screen. Returns how many
+     * were moved back.
+     */
+    suspend fun restoreScrolls(): Int {
+        if (moved.isEmpty()) return 0
+        val todo = moved.toList()
+        moved.clear()
+        var restored = 0
+        val roots = runCatching { ScreenReader.roots(service) }.getOrDefault(emptyList())
+        for (m in todo) {
+            val container = roots.filter { it.packageName?.toString() == m.pkg }
+                .firstNotNullOfOrNull { root -> find(root) { it.isScrollable && matches(m, it) } } ?: continue
+            fun anchor() = m.anchor?.let { text ->
+                find(container) { it != container && (it.text?.toString() == text || it.contentDescription?.toString() == text) }
+            }
+            var done = false
+            // Undo the scroll steps one for one, when this is plainly still the same list.
+            if (m.net != 0 && (container.collectionInfo?.rowCount ?: -1) == m.rows && anchor()?.isVisibleToUser != true) {
+                val back = if (m.net > 0) AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+                else AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+                for (i in 0 until minOf(kotlin.math.abs(m.net), 12)) {
+                    if (!container.performAction(back)) break
+                    done = true
+                    delay(180)
+                }
+            }
+            // Then make sure what used to be at the top is in view again.
+            val mark = anchor()
+            if (mark != null && !mark.isVisibleToUser) {
+                if (mark.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SHOW_ON_SCREEN.id)) done = true
+            }
+            if (done) restored++
+        }
+        return restored
+    }
+
+    /** Scrolls [node] into view the way a person would before touching it. */
+    private suspend fun bringIntoView(node: AccessibilityNodeInfo, screen: ScreenSnapshot): Boolean {
+        scrollParent(node)?.let { remember(it, screen, 0) }
+        node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SHOW_ON_SCREEN.id)
+        delay(350)
+        node.refresh()
+        return node.isVisibleToUser
+    }
+
+    suspend fun run(decision: Decision, screen: ScreenSnapshot): String = try {
         when (decision.tool) {
             "tap" -> tap(decision, screen)
             "type" -> type(decision, screen)
@@ -166,11 +306,13 @@ class VoiceActions(private val service: AccessibilityService) {
         return node to line
     }
 
-    private fun tap(decision: Decision, screen: ScreenSnapshot): String {
+    private suspend fun tap(decision: Decision, screen: ScreenSnapshot): String {
         val (node, line) = target(decision, screen) ?: return "failed: no such node on this screen"
         if (VoiceGuard.isSendControl(line.text, line.description)) {
             return "refused: sending is left to the user"
         }
+        // Something out of view is scrolled into view first, so the user sees what is tapped.
+        val inView = if (line.offscreen) bringIntoView(node, screen) else true
         var clickable: AccessibilityNodeInfo? = node
         var hops = 0
         while (clickable != null && !clickable.isClickable && hops < 6) {
@@ -184,8 +326,9 @@ class VoiceActions(private val service: AccessibilityService) {
             if (clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return "ok"
         }
         // Not clickable through accessibility: touch its center instead.
-        val rect = screen.boundsOf(line.id) ?: return "failed: could not tap it"
-        if (rect.isEmpty || line.offscreen) return "failed: it is not on screen; scroll to it first"
+        if (!inView) return "failed: it is out of view and could not be brought into view; scroll to it"
+        val rect = Rect().also { node.getBoundsInScreen(it) }
+        if (rect.isEmpty) return "failed: could not tap it"
         // A simulated touch lands on whatever is on top, so never aim one at the keyboard or our button.
         val keyboard = keyboardRect()
         val point = VoiceGuard.tapPoint(rect, listOfNotNull(avoid(), keyboard))
@@ -199,18 +342,34 @@ class VoiceActions(private val service: AccessibilityService) {
         return if (service.dispatchGesture(gesture, null, null)) "ok (touched the screen there)" else "failed: could not tap it"
     }
 
-    private fun type(decision: Decision, screen: ScreenSnapshot): String {
+    private suspend fun type(decision: Decision, screen: ScreenSnapshot): String {
         val (node, line) = target(decision, screen) ?: return "failed: no such node on this screen"
         if (!node.isEditable) return "failed: that is not a text field"
         val wanted = decision.string("text").orEmpty()
-        val existing = if (line.text == line.hint) "" else line.text
+        // Type the way a person does: tap the field, then type into whatever field that opened.
+        // Some search boxes only become real once tapped, and may reopen as a different field.
+        var field = node
+        if (!node.isFocused && node.isClickable && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+            delay(350)
+            val focused = runCatching { service.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
+            field = when {
+                focused != null && focused.isEditable -> focused
+                node.refresh() && node.isEditable -> node
+                else -> return "ok: tapped the field, which opened a different screen; type into the field shown there"
+            }
+        }
+        val existing = when {
+            field != node -> if (field.isShowingHintText) "" else field.text?.toString().orEmpty()
+            line.text == line.hint -> ""
+            else -> line.text
+        }
         val where = decision.string("where") ?: if (decision.args["append"] == true) "end" else "replace"
         val text = VoiceGuard.compose(existing, wanted, where)
-        node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        field.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
         val args = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         }
-        return if (node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) "ok"
+        return if (field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) "ok"
         else "failed: the field did not accept text"
     }
 
@@ -228,10 +387,17 @@ class VoiceActions(private val service: AccessibilityService) {
 
     private fun scroll(decision: Decision, screen: ScreenSnapshot): String {
         val (node, _) = target(decision, screen) ?: return "failed: no such node on this screen"
-        val action = if (decision.string("direction") == "backward") {
-            AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
-        } else AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
-        return if (node.performAction(action)) "ok" else "failed: it cannot scroll further that way"
+        val backward = decision.string("direction") == "backward"
+        val action = if (backward) AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+        else AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+        val stay = decision.args["stay"] == true
+        // Remember where it was before it moves, unless moving it is the point.
+        if (!stay) remember(node, screen, 0)
+        if (!node.performAction(action)) return "failed: it cannot scroll further that way"
+        val pkg = node.packageName?.toString().orEmpty()
+        if (stay) moved.removeAll { it.pkg == pkg && matches(it, node) }
+        else moved.firstOrNull { it.pkg == pkg && matches(it, node) }?.let { it.net += if (backward) -1 else 1 }
+        return "ok"
     }
 
     private fun global(action: Int): String =
