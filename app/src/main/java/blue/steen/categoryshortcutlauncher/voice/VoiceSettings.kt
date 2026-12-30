@@ -22,7 +22,9 @@ data class VoiceConfig(
     val model: VoiceModel,
     /** Talk button position, as a percentage of the free screen space. */
     val buttonXPercent: Int,
-    val buttonYPercent: Int
+    val buttonYPercent: Int,
+    /** Keep a recording of each session on this device for debugging. */
+    val recordSessions: Boolean = false
 ) {
     val ready: Boolean get() = enabled && anthropicKey.isNotBlank() && deepgramKey.isNotBlank()
 }
@@ -43,7 +45,8 @@ class VoiceSettings private constructor(context: Context) {
         deepgramKey = prefs.getString("deepgram_key", "") ?: "",
         model = VoiceModel.of(prefs.getString("model", null)),
         buttonXPercent = prefs.getInt("button_x", 96),
-        buttonYPercent = prefs.getInt("button_y", 62)
+        buttonYPercent = prefs.getInt("button_y", 62),
+        recordSessions = prefs.getBoolean("record_sessions", false)
     )
 
     fun update(change: (VoiceConfig) -> VoiceConfig) {
@@ -55,6 +58,7 @@ class VoiceSettings private constructor(context: Context) {
             .putString("model", next.model.id)
             .putInt("button_x", next.buttonXPercent.coerceIn(0, 100))
             .putInt("button_y", next.buttonYPercent.coerceIn(0, 100))
+            .putBoolean("record_sessions", next.recordSessions)
             .apply()
         state.value = read()
     }

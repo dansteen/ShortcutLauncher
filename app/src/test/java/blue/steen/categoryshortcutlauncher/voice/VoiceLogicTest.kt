@@ -139,4 +139,111 @@ class VoiceLogicTest {
             assertTrue(tool.name(), tool.inputSchema().required().orElse(emptyList()).contains("step"))
         }
     }
+
+    @Test
+    fun transcriptMessagesReportHowFarIntoTheAudioTheyReach() {
+        val buffer = TranscriptBuffer()
+        buffer.accept(
+            """{"type":"Results","is_final":false,"start":1.5,"duration":0.75,"channel":{"alternatives":[{"transcript":"grab the"}]}}"""
+        )
+        assertEquals(2250L, buffer.audioEndMs)
+        assertEquals("grab the", buffer.lastWords)
+        assertFalse(buffer.lastFinal)
+    }
+
+    @Test
+    fun ourOwnWindowsAreNeverReadAsAppContent() {
+        val app = android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION
+        val overlay = android.view.accessibility.AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY
+        val system = android.view.accessibility.AccessibilityWindowInfo.TYPE_SYSTEM
+        assertTrue(ScreenReader.isAppContent(app, "com.google.android.gm", "our.pkg"))
+        // The speech window, talk button and outline are overlays of ours.
+        assertFalse(ScreenReader.isAppContent(overlay, "our.pkg", "our.pkg"))
+        assertFalse(ScreenReader.isAppContent(app, "our.pkg", "our.pkg"))
+        assertFalse(ScreenReader.isAppContent(system, "com.android.systemui", "our.pkg"))
+        assertFalse(ScreenReader.isAppContent(app, null, "our.pkg"))
+    }
+
+    @Test
+    fun touchesAreAimedAwayFromTheTalkButton() {
+        val target = android.graphics.Rect(0, 1000, 1000, 1200)
+        assertEquals(500f to 1100f, VoiceGuard.tapPoint(target, null))
+        assertEquals(500f to 1100f, VoiceGuard.tapPoint(target, android.graphics.Rect(900, 1050, 1000, 1150)))
+        // Button over the center: touch the left part of the target instead.
+        assertEquals(200f to 1100f, VoiceGuard.tapPoint(target, android.graphics.Rect(450, 1050, 550, 1150)))
+        // Button covers the whole target.
+        assertNull(VoiceGuard.tapPoint(android.graphics.Rect(10, 10, 50, 50), android.graphics.Rect(0, 0, 100, 100)))
+    }
+
+    @Test
+    fun recordingKeepsATimelineStepsAndEachScreenOnce() {
+        var time = 1000L
+        val log = SessionLog(clock = { time }, startedAt = 1_700_000_000_000L)
+        log.model = "claude-opus-5-6"
+        log.event("button_down", mapOf("startingScreen" to log.screen("screen A")))
+        time += 400
+        log.event("words", mapOf("text" to "open gmail", "final" to false, "lagMs" to 300L))
+        time += 100
+        log.event("words", mapOf("text" to "Open Gmail.", "final" to true, "lagMs" to 500L))
+        assertEquals(0, log.screen("screen A"))
+        log.step(
+            mapOf(
+                "tool" to "open_app", "args" to mapOf("name" to "Gmail", "step" to "Open Gmail"),
+                "settleSpeechMs" to 350L, "captureMs" to 40L, "claudeMs" to 1800L,
+                "actionMs" to 20L, "settleScreenMs" to 700L, "screen" to 0, "result" to "ok"
+            )
+        )
+        assertEquals(1, log.screen("screen B"))
+        log.step(mapOf("tool" to "done", "captureMs" to 60L, "claudeMs" to 1200L, "screen" to 1))
+        time += 4500
+        log.setTranscript("Open Gmail.")
+        log.end("stopped by tap")
+        log.end("again")
+        time += 999
+
+        val json = log.toJson()
+        assertEquals("stopped by tap", json.getString("ending"))
+        assertEquals(5000L, json.getLong("totalMs"))
+        assertEquals(2, json.getJSONArray("screens").length())
+        assertEquals(2, json.getJSONArray("steps").length())
+        assertEquals("Gmail", json.getJSONArray("steps").getJSONObject(0).getJSONObject("args").getString("name"))
+        assertEquals(400L, json.getJSONArray("events").getJSONObject(1).getLong("t"))
+        val summary = json.getJSONObject("summary")
+        assertEquals(3000L, summary.getLong("claudeMs"))
+        assertEquals(100L, summary.getLong("captureMs"))
+        assertEquals(500L, summary.getLong("speechLagMs"))
+
+        val shown = VoiceLogSummary.of(java.io.File("voice-x.json"), org.json.JSONObject(json.toString()))
+        assertEquals("Open Gmail.", shown.said)
+        assertEquals(2, shown.steps)
+        assertEquals("Claude" to 3000L, shown.parts.first())
+        assertEquals(500L, shown.speechLagMs)
+    }
+
+    @Test
+    fun recordingsAreSavedNewestFirstAndOldOnesDropped() {
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        val store = VoiceLogStore(context)
+        repeat(VoiceLogStore.KEEP + 3) { i ->
+            val log = SessionLog(clock = { 0L }, startedAt = 1_700_000_000_000L + i * 1000L)
+            log.setTranscript("session $i")
+            log.end("done")
+            store.save(log)
+        }
+        val list = store.list()
+        assertEquals(VoiceLogStore.KEEP, list.size)
+        assertEquals("session ${VoiceLogStore.KEEP + 2}", list.first().said)
+        store.markUploaded(list.first().file)
+        assertTrue(store.isUploaded(list.first().file))
+        store.deleteAll()
+        assertTrue(store.list().isEmpty())
+    }
+
+    @Test
+    fun draggedButtonPositionBecomesAPercentage() {
+        assertEquals(0, VoiceControllerMath.percent(0, 900))
+        assertEquals(50, VoiceControllerMath.percent(450, 900))
+        assertEquals(100, VoiceControllerMath.percent(2000, 900))
+        assertEquals(0, VoiceControllerMath.percent(10, 0))
+    }
 }

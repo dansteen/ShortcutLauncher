@@ -5,6 +5,7 @@ import com.anthropic.client.AnthropicClient
 import com.anthropic.client.okhttp.AnthropicOkHttpClient
 import com.anthropic.core.JsonValue
 import com.anthropic.errors.AnthropicServiceException
+import com.anthropic.helpers.BetaMessageAccumulator
 import com.anthropic.models.beta.AnthropicBeta
 import com.anthropic.models.beta.messages.BetaCacheControlEphemeral
 import com.anthropic.models.beta.messages.BetaContentBlockParam
@@ -34,7 +35,8 @@ data class DecisionInput(
 data class Decision(
     val tool: String,
     val args: Map<String, Any?>,
-    val elapsedMs: Long
+    val elapsedMs: Long,
+    val stats: CallStats? = null
 ) {
     val label: String get() = (args["step"] as? String)?.takeIf { it.isNotBlank() } ?: tool
     fun string(key: String): String? = args[key] as? String
@@ -93,8 +95,22 @@ class VoiceAgent {
             if (config.model != VoiceModel.HAIKU) {
                 builder.addBeta(AnthropicBeta.SERVER_SIDE_FALLBACK_2026_07_01).fallbacksDefault()
             }
+            // Streamed, so the recording can tell waiting-for-the-first-byte from generating.
+            var firstMs = -1L
+            var toolMs = -1L
             val message = try {
-                client(config.anthropicKey).beta().messages().create(builder.build())
+                val accumulator = BetaMessageAccumulator.create()
+                client(config.anthropicKey).beta().messages().createStreaming(builder.build()).use { stream ->
+                    for (event in stream) {
+                        val at = SystemClock.elapsedRealtime() - started
+                        if (firstMs < 0) firstMs = at
+                        if (toolMs < 0 &&
+                            event.contentBlockStart().map { it.contentBlock().isToolUse() }.orElse(false)
+                        ) toolMs = at
+                        accumulator.accumulate(event)
+                    }
+                }
+                accumulator.message()
             } catch (e: AnthropicServiceException) {
                 throw VoiceAgentException("Claude: ${e.message ?: e.javaClass.simpleName}")
             } catch (e: Exception) {
@@ -102,9 +118,21 @@ class VoiceAgent {
             }
             val elapsed = SystemClock.elapsedRealtime() - started
             val stop = message.stopReason().orElse(null)
+            val usage = message.usage()
+            val stats = CallStats(
+                firstMs = firstMs,
+                toolMs = toolMs,
+                totalMs = elapsed,
+                inputTokens = usage.inputTokens(),
+                outputTokens = usage.outputTokens(),
+                cacheReadTokens = usage.cacheReadInputTokens().orElse(0L),
+                cacheWriteTokens = usage.cacheCreationInputTokens().orElse(0L),
+                model = message.model().asString(),
+                stop = stop?.toString().orEmpty()
+            )
             if (stop == BetaStopReason.REFUSAL) {
                 return@withContext Decision(
-                    "done", mapOf("step" to "Declined", "summary" to "Claude declined this request."), elapsed
+                    "done", mapOf("step" to "Declined", "summary" to "Claude declined this request."), elapsed, stats
                 )
             }
             if (stop == BetaStopReason.TOOL_USE) {
@@ -112,12 +140,12 @@ class VoiceAgent {
                     val use = block.toolUse().orElse(null) ?: continue
                     @Suppress("UNCHECKED_CAST")
                     val args = use._input().convert(Map::class.java) as? Map<String, Any?> ?: emptyMap()
-                    return@withContext Decision(use.name(), args, elapsed)
+                    return@withContext Decision(use.name(), args, elapsed, stats)
                 }
             }
             // No step chosen: treat any text as a reason to keep listening.
             val said = message.content().mapNotNull { it.text().orElse(null)?.text() }.joinToString(" ").trim()
-            Decision("wait", mapOf("step" to said.take(80).ifBlank { "Listening" }), elapsed)
+            Decision("wait", mapOf("step" to said.take(80).ifBlank { "Listening" }), elapsed, stats)
         }
 
     companion object {

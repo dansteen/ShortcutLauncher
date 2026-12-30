@@ -235,6 +235,16 @@
                 android:name="android.hardware.input.metadata.KEYBOARD_LAYOUTS"
                 android:resource="@xml/keyboard_layouts"/>
         </receiver>
+        <!-- Lets the user share a voice session recording through the share sheet. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/voice_log_paths" />
+        </provider>
     </application>
 
 </manifest>

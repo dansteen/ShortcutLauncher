@@ -6,6 +6,7 @@ import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 import okhttp3.OkHttpClient
@@ -25,6 +26,15 @@ class TranscriptBuffer(initial: String = "") {
     private val settled = StringBuilder(initial.trim())
     private var interim = ""
 
+    /** How far into the audio the latest message reaches, in milliseconds; -1 if unknown. */
+    var audioEndMs = -1L
+        private set
+    /** The words of the latest message alone, and whether they are settled. */
+    var lastWords = ""
+        private set
+    var lastFinal = false
+        private set
+
     val text: String
         get() = listOf(settled.toString(), interim).filter { it.isNotBlank() }.joinToString(" ")
 
@@ -36,6 +46,11 @@ class TranscriptBuffer(initial: String = "") {
             ?.optJSONArray("alternatives")?.optJSONObject(0)
             ?.optString("transcript").orEmpty().trim()
         val before = text
+        if (json.has("start") && json.has("duration")) {
+            audioEndMs = ((json.optDouble("start") + json.optDouble("duration")) * 1000).toLong()
+        }
+        lastWords = words
+        lastFinal = json.optBoolean("is_final")
         if (json.optBoolean("is_final")) {
             if (words.isNotEmpty()) {
                 if (settled.isNotEmpty()) settled.append(' ')
@@ -59,7 +74,9 @@ class Transcriber(
     carryOver: String,
     private val onTranscript: (String) -> Unit,
     private val onError: (String) -> Unit,
-    private val onFinished: () -> Unit
+    private val onFinished: () -> Unit,
+    /** Timeline points for the session recording; may be called from any thread. */
+    private val onEvent: (String, Map<String, Any?>) -> Unit = { _, _ -> }
 ) {
     private val main = Handler(Looper.getMainLooper())
     private val buffer = TranscriptBuffer(carryOver)
@@ -68,6 +85,7 @@ class Transcriber(
     @Volatile private var recording = false
     @Volatile private var open = false
     @Volatile private var finished = false
+    @Volatile private var micStartedAt = 0L
     private var socket: WebSocket? = null
 
     private val http = OkHttpClient.Builder()
@@ -97,6 +115,8 @@ class Transcriber(
             val chunk = ByteArray(CHUNK_BYTES)
             try {
                 recorder.startRecording()
+                micStartedAt = SystemClock.elapsedRealtime()
+                onEvent("mic_started", emptyMap())
                 while (recording) {
                     val read = recorder.read(chunk, 0, chunk.size)
                     if (read <= 0) continue
@@ -130,8 +150,10 @@ class Transcriber(
         socket = http.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 synchronized(lock) {
+                    val held = pending.size
                     while (pending.isNotEmpty()) webSocket.send(pending.removeFirst().toByteString())
                     open = true
+                    onEvent("deepgram_connected", mapOf("heldAudioMs" to held * 50))
                     if (!recording) {
                         webSocket.send("{\"type\":\"Finalize\"}")
                         webSocket.send("{\"type\":\"CloseStream\"}")
@@ -142,6 +164,17 @@ class Transcriber(
             override fun onMessage(webSocket: WebSocket, text: String) {
                 val changed = synchronized(buffer) { buffer.accept(text) }
                 if (changed) {
+                    val (words, final, audioEnd) = synchronized(buffer) {
+                        Triple(buffer.lastWords, buffer.lastFinal, buffer.audioEndMs)
+                    }
+                    val fields = mutableMapOf<String, Any?>("text" to words, "final" to final)
+                    // Lag: how long after the words were spoken their text arrived.
+                    if (audioEnd >= 0 && micStartedAt > 0) {
+                        fields["lagMs"] = SystemClock.elapsedRealtime() - micStartedAt - audioEnd
+                    }
+                    onEvent("words", fields)
+                }
+                if (changed) {
                     val now = synchronized(buffer) { buffer.text }
                     main.post { if (!finished) onTranscript(now) }
                 }
@@ -151,7 +184,10 @@ class Transcriber(
                 webSocket.close(1000, null)
             }
 
-            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = finish()
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                onEvent("deepgram_closed", emptyMap())
+                finish()
+            }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 val why = when (response?.code) {
@@ -161,6 +197,7 @@ class Transcriber(
                     else -> "Deepgram error ${response.code}."
                 }
                 // After release, a dropped connection just ends the listening.
+                onEvent("deepgram_failed", mapOf("why" to why))
                 if (response != null || recording) fail(why) else finish()
             }
         })

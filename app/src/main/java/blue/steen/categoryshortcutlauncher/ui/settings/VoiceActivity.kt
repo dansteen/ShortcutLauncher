@@ -1,6 +1,7 @@
 package blue.steen.categoryshortcutlauncher.ui.settings
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -18,6 +19,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -26,6 +29,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -36,6 +41,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
+import blue.steen.categoryshortcutlauncher.sync.DropboxConflictException
+import blue.steen.categoryshortcutlauncher.sync.SyncManager
+import blue.steen.categoryshortcutlauncher.voice.VoiceLogStore
+import blue.steen.categoryshortcutlauncher.voice.VoiceLogSummary
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import blue.steen.categoryshortcutlauncher.keys.openAccessibilityServiceSettings
 import blue.steen.categoryshortcutlauncher.ui.SettingsTheme
 import blue.steen.categoryshortcutlauncher.voice.VoiceModel
@@ -176,6 +192,10 @@ class VoiceActivity : ComponentActivity() {
 
             HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
 
+            Recordings(config.recordSessions) { on -> settings.update { it.copy(recordSessions = on) } }
+
+            HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
+
             Text(
                 "Voice control runs inside the launcher's accessibility service. After this update " +
                     "the service may need to be switched off and on again before it can read other apps' screens.",
@@ -189,6 +209,129 @@ class VoiceActivity : ComponentActivity() {
                 Text("Open accessibility settings")
             }
         }
+    }
+
+    @Composable
+    private fun Recordings(recording: Boolean, onToggle: (Boolean) -> Unit) {
+        val store = remember { VoiceLogStore(this) }
+        val scope = rememberCoroutineScope()
+        var sessions by remember { mutableStateOf(emptyList<VoiceLogSummary>()) }
+        var status by remember { mutableStateOf("") }
+        var busy by remember { mutableStateOf(false) }
+        var refresh by remember { mutableStateOf(0) }
+        LaunchedEffect(refresh) {
+            sessions = withContext(Dispatchers.IO) { store.list() }
+        }
+
+        Text("Session recordings", style = MaterialTheme.typography.titleMedium)
+        Text(
+            "For debugging. Each session is saved with its timings, what you said, and the text of " +
+                "every screen it read, which can include private content. Recordings stay on this " +
+                "device until you upload or share them; the newest ${VoiceLogStore.KEEP} are kept. " +
+                "API keys are never saved.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.outline
+        )
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            Text("Record sessions", modifier = Modifier.weight(1f))
+            Switch(checked = recording, onCheckedChange = onToggle)
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Button(
+                enabled = !busy && sessions.isNotEmpty(),
+                onClick = {
+                    busy = true
+                    status = "Uploading…"
+                    scope.launch {
+                        status = uploadAll(store, sessions)
+                        busy = false
+                        refresh++
+                    }
+                }
+            ) { Text("Upload to Dropbox") }
+            TextButton(onClick = { refresh++ }, modifier = Modifier.padding(start = 8.dp)) { Text("Refresh") }
+            TextButton(
+                enabled = !busy && sessions.isNotEmpty(),
+                onClick = {
+                    store.deleteAll()
+                    status = "Deleted."
+                    refresh++
+                }
+            ) { Text("Delete all") }
+        }
+        if (status.isNotBlank()) {
+            Text(status, style = MaterialTheme.typography.bodySmall)
+        }
+        if (sessions.isEmpty()) {
+            Text(
+                "No recordings yet.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.outline,
+                modifier = Modifier.padding(top = 8.dp)
+            )
+        }
+        val clock = remember { SimpleDateFormat("d MMM HH:mm:ss", Locale.getDefault()) }
+        sessions.forEach { session ->
+            Column(modifier = Modifier.fillMaxWidth().padding(top = 12.dp)) {
+                Text(
+                    clock.format(Date(session.startedAt)) +
+                        " · ${session.steps} steps · ${seconds(session.totalMs)}" +
+                        if (store.isUploaded(session.file)) " · uploaded" else "",
+                    style = MaterialTheme.typography.labelMedium
+                )
+                Text(
+                    session.said.ifBlank { "(nothing heard)" },
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 3
+                )
+                val parts = session.parts.map { (label, ms) -> "$label ${seconds(ms)}" } +
+                    listOfNotNull(session.speechLagMs?.let { "text trails speech by ${seconds(it)}" })
+                if (parts.isNotEmpty()) {
+                    Text(
+                        parts.joinToString(" · "),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.outline
+                    )
+                }
+                OutlinedButton(onClick = { share(session) }, modifier = Modifier.padding(top = 4.dp)) {
+                    Text("Share")
+                }
+            }
+        }
+    }
+
+    private fun seconds(ms: Long): String = "%.1fs".format(ms / 1000.0)
+
+    /** Sends every recording not yet uploaded to the app's Dropbox folder. Returns what to tell the user. */
+    private suspend fun uploadAll(store: VoiceLogStore, sessions: List<VoiceLogSummary>): String {
+        val dropbox = SyncManager.get(this).dropbox
+        if (!dropbox.connected) return "Connect Dropbox first, in Settings → Sync."
+        val waiting = sessions.map { it.file }.filterNot { store.isUploaded(it) }
+        if (waiting.isEmpty()) return "Everything is already uploaded."
+        var sent = 0
+        for (file in waiting) {
+            try {
+                val bytes = withContext(Dispatchers.IO) { file.readBytes() }
+                dropbox.upload("${VoiceLogStore.DROPBOX_DIR}/${file.name}", bytes, null)
+                store.markUploaded(file)
+                sent++
+            } catch (e: DropboxConflictException) {
+                // Already there from an earlier upload.
+                store.markUploaded(file)
+            } catch (e: Exception) {
+                return "Uploaded $sent of ${waiting.size}, then: ${e.message ?: e.javaClass.simpleName}"
+            }
+        }
+        return "Uploaded $sent to the Dropbox app folder, under voice-logs."
+    }
+
+    private fun share(session: VoiceLogSummary) {
+        val uri = FileProvider.getUriForFile(this, "$packageName.files", session.file)
+        val send = Intent(Intent.ACTION_SEND)
+            .setType("application/json")
+            .putExtra(Intent.EXTRA_STREAM, uri)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        startActivity(Intent.createChooser(send, "Share recording"))
     }
 
     @Composable

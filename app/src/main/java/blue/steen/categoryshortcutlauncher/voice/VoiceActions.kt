@@ -7,6 +7,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Path
+import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
 import android.view.accessibility.AccessibilityNodeInfo
@@ -33,6 +34,18 @@ object VoiceGuard {
         return composeWords.containsMatchIn(all)
     }
 
+    /**
+     * Where to touch inside [target]: its center, unless [avoid] (our talk
+     * button) is on top of that spot, in which case another spot inside the
+     * target. Null when the button covers every candidate.
+     */
+    fun tapPoint(target: Rect, avoid: Rect?): Pair<Float, Float>? {
+        val candidates = listOf(0.5f to 0.5f, 0.2f to 0.5f, 0.8f to 0.5f, 0.5f to 0.2f, 0.5f to 0.8f)
+        return candidates
+            .map { (fx, fy) -> target.left + target.width() * fx to target.top + target.height() * fy }
+            .firstOrNull { (x, y) -> avoid == null || !avoid.contains(x.toInt(), y.toInt()) }
+    }
+
     /** The installed app whose name best matches what was asked for. */
     fun <T> bestApp(wanted: String, apps: List<T>, label: (T) -> String): T? {
         val want = wanted.trim().lowercase()
@@ -47,6 +60,10 @@ object VoiceGuard {
 
 /** Carries out one chosen step against the live screen and reports what happened in a few words. */
 class VoiceActions(private val service: AccessibilityService) {
+
+    /** Where the talk button is, so a touch is never aimed at it. */
+    var avoid: () -> Rect? = { null }
+
 
     fun run(decision: Decision, screen: ScreenSnapshot): String = try {
         when (decision.tool) {
@@ -91,11 +108,13 @@ class VoiceActions(private val service: AccessibilityService) {
         // Not clickable through accessibility: touch its center instead.
         val rect = screen.boundsOf(line.id) ?: return "failed: could not tap it"
         if (rect.isEmpty || line.offscreen) return "failed: it is not on screen; scroll to it first"
-        val path = Path().apply { moveTo(rect.exactCenterX(), rect.exactCenterY()) }
+        val point = VoiceGuard.tapPoint(rect, avoid())
+            ?: return "failed: the talk button is covering it; the user needs to move the button"
+        val path = Path().apply { moveTo(point.first, point.second) }
         val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0, 60))
             .build()
-        return if (service.dispatchGesture(gesture, null, null)) "ok" else "failed: could not tap it"
+        return if (service.dispatchGesture(gesture, null, null)) "ok (touched the screen there)" else "failed: could not tap it"
     }
 
     private fun type(decision: Decision, screen: ScreenSnapshot): String {

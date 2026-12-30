@@ -34,7 +34,10 @@ class ScreenSnapshot(
     val text: String,
     val lines: List<NodeLine>,
     private val nodes: Map<Int, AccessibilityNodeInfo>,
-    private val bounds: Map<Int, Rect>
+    private val bounds: Map<Int, Rect>,
+    /** Windows read, and windows of our own (talk button, speech window, outline) left out. */
+    val windowsRead: Int = 0,
+    val windowsSkipped: Int = 0
 ) {
     fun node(id: Int): AccessibilityNodeInfo? = nodes[id]
     fun boundsOf(id: Int): Rect? = bounds[id]
@@ -91,15 +94,28 @@ object ScreenReader {
 
     private const val MAX_NODES = 1500
 
+    /**
+     * Whether a window is part of the app being operated. Only ordinary app
+     * windows count, and never our own: the talk button, the speech window
+     * and the outline are overlays and must not show up in what is read.
+     */
+    internal fun isAppContent(windowType: Int, rootPackage: String?, ownPackage: String): Boolean =
+        windowType == AccessibilityWindowInfo.TYPE_APPLICATION &&
+            rootPackage != null && rootPackage != ownPackage
+
     fun capture(service: AccessibilityService): ScreenSnapshot {
         val roots = mutableListOf<AccessibilityNodeInfo>()
+        var skipped = 0
         runCatching {
             service.windows
-                .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
                 .sortedByDescending { it.layer }
-                .mapNotNull { it.root }
-                .filter { it.packageName?.toString() != service.packageName }
-                .forEach { roots += it }
+                .forEach { window ->
+                    val root = window.root
+                    val pkg = root?.packageName?.toString()
+                    // Our own overlays sit on top of the app; they must never be read as part of it.
+                    if (isAppContent(window.type, pkg, service.packageName)) roots += root!!
+                    else if (pkg == service.packageName) skipped++
+                }
         }
         if (roots.isEmpty()) {
             service.rootInActiveWindow
@@ -166,6 +182,9 @@ object ScreenReader {
             val pm = service.packageManager
             pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
         }.getOrDefault(pkg.ifBlank { "unknown" })
-        return ScreenSnapshot(pkg, ScreenFormat.format(label, lines, truncated), lines, nodes, bounds)
+        return ScreenSnapshot(
+            pkg, ScreenFormat.format(label, lines, truncated), lines, nodes, bounds,
+            windowsRead = roots.size, windowsSkipped = skipped
+        )
     }
 }

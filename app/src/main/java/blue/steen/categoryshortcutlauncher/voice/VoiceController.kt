@@ -14,7 +14,6 @@ import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.SystemClock
-import android.text.TextUtils
 import android.util.Log
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
@@ -23,7 +22,11 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -43,7 +46,8 @@ class VoiceController(
 ) {
     private val settings = VoiceSettings.get(service)
     private val agent = VoiceAgent()
-    private val actions = VoiceActions(service)
+    private val actions = VoiceActions(service).also { it.avoid = { buttonRect() } }
+    private val logs = VoiceLogStore(service)
     private val windowManager = service.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val density get() = service.resources.displayMetrics.density
 
@@ -51,6 +55,7 @@ class VoiceController(
     private var hidden = false
 
     private var button: TextView? = null
+    private var buttonParams: WindowManager.LayoutParams? = null
     private var strip: LinearLayout? = null
     private var transcriptView: TextView? = null
     private var stepsView: TextView? = null
@@ -71,6 +76,11 @@ class VoiceController(
         var followUp = false
         var finished = false
         var stepCount = 0
+        /** The recording of this session, when recording is switched on. */
+        var log: SessionLog? = null
+        /** How long the newest words were held before being acted on. */
+        var settledAfterMs = 0L
+        var trigger = "speech"
     }
 
     private var session: Session? = null
@@ -82,7 +92,7 @@ class VoiceController(
         scope.launch {
             settings.config.collect {
                 config = it
-                if (!it.ready) endSession()
+                if (!it.ready) endSession("voice control switched off")
                 placeButton()
             }
         }
@@ -92,16 +102,17 @@ class VoiceController(
     fun setHidden(value: Boolean) {
         if (hidden == value) return
         hidden = value
-        if (value) endSession()
+        if (value) endSession("screen locked or off")
         placeButton()
     }
 
     fun relayout() = placeButton()
 
     fun destroy() {
-        endSession()
+        endSession("service stopped")
         button?.let { runCatching { windowManager.removeView(it) } }
         button = null
+        buttonParams = null
     }
 
     // ------------------------------------------------------------ talk button
@@ -110,6 +121,7 @@ class VoiceController(
     private fun placeButton() {
         button?.let { runCatching { windowManager.removeView(it) } }
         button = null
+        buttonParams = null
         if (!config.ready || hidden) return
         val size = (52 * density).toInt()
         val view = TextView(service).apply {
@@ -130,17 +142,52 @@ class VoiceController(
             fullScreen()
         }
         var pressedAt = 0L
+        var downX = 0f
+        var downY = 0f
+        var startX = 0
+        var startY = 0
+        var moving = false
         view.setOnTouchListener { v, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     pressedAt = SystemClock.elapsedRealtime()
+                    downX = event.rawX
+                    downY = event.rawY
+                    startX = params.x
+                    startY = params.y
+                    moving = false
                     v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                     startListening()
                 }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.rawX - downX
+                    val dy = event.rawY - downY
+                    // Dragging the held button moves it instead of talking.
+                    if (!moving && hypot(dx, dy) > DRAG_DP * density) {
+                        moving = true
+                        v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                        cancelHold()
+                    }
+                    if (moving) {
+                        val area = screenBounds()
+                        params.x = (startX + dx).toInt().coerceIn(0, max(0, area.width() - size))
+                        params.y = (startY + dy).toInt().coerceIn(0, max(0, area.height() - size))
+                        runCatching { windowManager.updateViewLayout(v, params) }
+                    }
+                }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    // A quick tap means stop; a hold means "that was my instruction".
-                    if (SystemClock.elapsedRealtime() - pressedAt < TAP_MS) endSession()
-                    else stopListening()
+                    if (moving) {
+                        moving = false
+                        val area = screenBounds()
+                        val x = VoiceControllerMath.percent(params.x, area.width() - size)
+                        val y = VoiceControllerMath.percent(params.y, area.height() - size)
+                        settings.update { it.copy(buttonXPercent = x, buttonYPercent = y) }
+                    } else {
+                        session?.log?.event("button_up")
+                        // A quick tap means stop; a hold means "that was my instruction".
+                        if (SystemClock.elapsedRealtime() - pressedAt < TAP_MS) endSession("stopped by tap")
+                        else stopListening()
+                    }
                 }
             }
             true
@@ -148,6 +195,7 @@ class VoiceController(
         try {
             windowManager.addView(view, params)
             button = view
+            buttonParams = params
             paintButton()
         } catch (e: Exception) {
             Log.w(TAG, "could not add talk button", e)
@@ -168,12 +216,71 @@ class VoiceController(
         }
     }
 
+    private fun buttonRect(): Rect? {
+        val p = buttonParams ?: return null
+        if (button == null) return null
+        return Rect(p.x, p.y, p.x + p.width, p.y + p.height)
+    }
+
+    /** The hold turned into a drag: drop what this hold recorded. */
+    private fun cancelHold() {
+        val s = session ?: return
+        s.transcriber?.cancel()
+        s.speaking = false
+        debounce?.cancel()
+        if (s.steps.isEmpty()) {
+            endSession("button moved")
+        } else {
+            s.log?.event("hold_cancelled_by_drag")
+            s.status = "Hold to continue · tap to dismiss"
+            render()
+        }
+    }
+
     // --------------------------------------------------------------- listening
+
+    private fun newSession(): Session {
+        session?.let { closeLog(it, "replaced by a new session") }
+        val started = SystemClock.elapsedRealtime()
+        val log = if (config.recordSessions) SessionLog() else null
+        val screen = ScreenReader.capture(service)
+        val s = Session(screen)
+        if (log != null) {
+            log.model = config.model.id
+            log.app = screen.appPackage
+            log.event(
+                "button_down",
+                mapOf(
+                    "startingScreen" to log.screen(screen.text),
+                    "captureMs" to SystemClock.elapsedRealtime() - started,
+                    "nodes" to screen.lines.size,
+                    "chars" to screen.text.length,
+                    "windowsRead" to screen.windowsRead,
+                    "ownWindowsSkipped" to screen.windowsSkipped
+                )
+            )
+            s.log = log
+        }
+        session = s
+        return s
+    }
+
+    /** Finishes the session's recording and writes it to the device. */
+    private fun closeLog(s: Session, reason: String) {
+        val log = s.log ?: return
+        s.log = null
+        log.setTranscript(s.transcript)
+        log.end(reason)
+        scope.launch(Dispatchers.IO) {
+            runCatching { logs.save(log) }.onFailure { Log.w(TAG, "could not save the recording", it) }
+        }
+    }
 
     private fun startListening() {
         dismiss?.cancel()
         if (service.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            val s = Session(ScreenReader.capture(service)).also { session = it }
+            val s = newSession()
+            s.log?.event("microphone_not_allowed")
             s.status = "Allow the microphone in Settings → Voice control first."
             s.finished = true
             render()
@@ -184,8 +291,9 @@ class VoiceController(
         if (s == null || s.finished) {
             loop?.cancel()
             clearHighlight()
-            s = Session(ScreenReader.capture(service))
-            session = s
+            s = newSession()
+        } else {
+            s.log?.event("button_down", mapOf("resumed" to true))
         }
         s.transcriber?.cancel()
         s.speaking = true
@@ -199,6 +307,7 @@ class VoiceController(
             onTranscript = { text ->
                 if (session === current) {
                     current.transcript = text
+                    current.log?.setTranscript(text)
                     render()
                     settleSoon(current)
                 }
@@ -208,6 +317,7 @@ class VoiceController(
                     current.speaking = false
                     current.finished = true
                     current.status = message
+                    current.log?.event("transcription_error", mapOf("message" to message))
                     loop?.cancel()
                     render()
                     dismissLater(6000)
@@ -218,10 +328,14 @@ class VoiceController(
                     current.speaking = false
                     debounce?.cancel()
                     current.version++
+                    current.trigger = "release"
+                    current.settledAfterMs = 0
+                    current.log?.event("listening_finished")
                     render()
                     kick()
                 }
-            }
+            },
+            onEvent = { name, fields -> current.log?.event(name, fields) }
         )
         s.transcriber = transcriber
         transcriber.start()
@@ -240,8 +354,11 @@ class VoiceController(
     private fun settleSoon(s: Session) {
         debounce?.cancel()
         debounce = scope.launch {
+            val heard = SystemClock.elapsedRealtime()
             delay(SETTLE_SPEECH_MS)
             if (session === s) {
+                s.trigger = "speech"
+                s.settledAfterMs = SystemClock.elapsedRealtime() - heard
                 s.version++
                 kick()
             }
@@ -285,9 +402,27 @@ class VoiceController(
                 dismissLater(8000)
                 return
             }
+            val log = s.log
+            val entry = linkedMapOf<String, Any?>(
+                "at" to log?.now,
+                "trigger" to s.trigger,
+                "settleSpeechMs" to s.settledAfterMs,
+                "transcript" to s.transcript,
+                "stillSpeaking" to s.speaking
+            )
+            s.settledAfterMs = 0
+            s.trigger = "followup"
+            val captureStarted = SystemClock.elapsedRealtime()
             val screen = ScreenReader.capture(service)
+            entry["captureMs"] = SystemClock.elapsedRealtime() - captureStarted
+            entry["screen"] = log?.screen(screen.text)
+            entry["nodes"] = screen.lines.size
+            entry["chars"] = screen.text.length
+            entry["windowsRead"] = screen.windowsRead
+            entry["ownWindowsSkipped"] = screen.windowsSkipped
             s.status = "Thinking…"
             render()
+            val asked = SystemClock.elapsedRealtime()
             val decision = try {
                 agent.decide(
                     config,
@@ -302,6 +437,9 @@ class VoiceController(
             } catch (e: VoiceAgentException) {
                 if (session !== s) return
                 s.status = e.message ?: "Something went wrong."
+                entry["claudeMs"] = SystemClock.elapsedRealtime() - asked
+                entry["error"] = s.status
+                log?.step(entry)
                 s.finished = true
                 s.transcriber?.cancel()
                 s.speaking = false
@@ -309,17 +447,31 @@ class VoiceController(
                 dismissLater(8000)
                 return
             }
+            // Stopped while Claude was answering; that recording is already closed.
             if (session !== s) return
+            entry["claudeMs"] = decision.elapsedMs
+            decision.stats?.let { c ->
+                entry["claude"] = mapOf(
+                    "firstMs" to c.firstMs, "toolMs" to c.toolMs, "totalMs" to c.totalMs,
+                    "inputTokens" to c.inputTokens, "outputTokens" to c.outputTokens,
+                    "cacheReadTokens" to c.cacheReadTokens, "cacheWriteTokens" to c.cacheWriteTokens,
+                    "model" to c.model, "stop" to c.stop
+                )
+            }
+            entry["tool"] = decision.tool
+            entry["args"] = decision.args
             s.decidedVersion = version
             s.finished = false
             val seconds = "%.1fs".format(decision.elapsedMs / 1000.0)
             when (decision.tool) {
                 "wait" -> {
+                    log?.step(entry)
                     s.status = if (s.speaking) "Listening…" else "Hold to continue · tap to dismiss"
                     render()
                     if (!s.speaking && s.version == version) dismissLater(IDLE_MS)
                 }
                 "done" -> {
+                    log?.step(entry)
                     s.finished = true
                     s.status = decision.string("summary")?.takeIf { it.isNotBlank() } ?: "Done."
                     render()
@@ -337,11 +489,20 @@ class VoiceController(
                             "ok"
                         }
                     }
+                    entry["result"] = result
+                    entry["target"] = line?.let { ScreenFormat.line(it).trim() }
+                    log?.step(entry)
                     record(s, decision, result, seconds)
                 }
                 else -> {
                     clearHighlight()
+                    val acted = SystemClock.elapsedRealtime()
                     val result = actions.run(decision, screen)
+                    entry["actionMs"] = SystemClock.elapsedRealtime() - acted
+                    entry["result"] = result
+                    entry["target"] = decision.int("id")?.let { screen.line(it) }?.let { ScreenFormat.line(it).trim() }
+                    entry["settleScreenMs"] = SETTLE_SCREEN_MS
+                    log?.step(entry)
                     record(s, decision, result, seconds)
                     // Let the app react before reading the screen again.
                     delay(SETTLE_SCREEN_MS)
@@ -366,15 +527,16 @@ class VoiceController(
         dismiss?.cancel()
         dismiss = scope.launch {
             delay(afterMs)
-            endSession()
+            endSession("closed after: ${session?.status.orEmpty()}")
         }
     }
 
-    private fun endSession() {
+    private fun endSession(reason: String) {
         dismiss?.cancel()
         debounce?.cancel()
         loop?.cancel()
         session?.transcriber?.cancel()
+        session?.let { closeLog(it, reason) }
         session = null
         clearHighlight()
         strip?.let { runCatching { windowManager.removeView(it) } }
@@ -389,7 +551,15 @@ class VoiceController(
     private fun render() {
         val s = session ?: return
         if (strip == null) addStrip()
-        transcriptView?.text = s.transcript.ifBlank { "…" }.takeLast(220)
+        transcriptView?.let { view ->
+            view.text = s.transcript.ifBlank { "…" }
+            // Keep the newest words in view: older lines roll up and out of the window.
+            view.post {
+                val layout = view.layout ?: return@post
+                val room = view.height - view.paddingTop - view.paddingBottom
+                view.scrollTo(0, max(0, layout.height - room))
+            }
+        }
         stepsView?.text = (s.shown.takeLast(5) + s.status).filter { it.isNotBlank() }.joinToString("\n")
         paintButton()
     }
@@ -399,8 +569,7 @@ class VoiceController(
         val transcript = TextView(service).apply {
             setTextColor(Color.WHITE)
             textSize = 15f
-            maxLines = 3
-            ellipsize = TextUtils.TruncateAt.START
+            maxLines = TRANSCRIPT_LINES
         }
         val steps = TextView(service).apply {
             setTextColor(0xFFCFD8DC.toInt())
@@ -504,5 +673,15 @@ class VoiceController(
         /** How long a paused instruction waits for the user to continue. */
         const val IDLE_MS = 45_000L
         const val MAX_STEPS = 30
+        /** Moving a held button farther than this turns the hold into a drag. */
+        const val DRAG_DP = 28
+        /** Lines of speech shown at once; older lines scroll away. */
+        const val TRANSCRIPT_LINES = 3
     }
+}
+
+internal object VoiceControllerMath {
+    /** A dragged position as a percentage of the room the button has to move in. */
+    fun percent(position: Int, room: Int): Int =
+        if (room <= 0) 0 else (position * 100.0 / room).roundToInt().coerceIn(0, 100)
 }
