@@ -98,6 +98,10 @@ class VoiceController(
         var paused = false
         /** "Look again" steps in a row that found the screen no different. */
         var sameLooks = 0
+        /** What the model chose to remember from screens that have since changed. */
+        val notes = mutableListOf<String>()
+        /** Steps this session may take; test runs get fewer. */
+        var maxSteps = MAX_STEPS
     }
 
     private var session: Session? = null
@@ -109,6 +113,7 @@ class VoiceController(
     private var dismiss: Job? = null
     private var silence: Job? = null
     private var pauseWatch: Job? = null
+    private var testLimit: Job? = null
 
     private fun refreshApps() {
         scope.launch(Dispatchers.IO) {
@@ -135,6 +140,23 @@ class VoiceController(
                     "restore" -> "restored ${actions.restoreScrolls()}"
                     "keep" -> { actions.keepScrolls(); "kept" }
                     "apps" -> "defaults ${actions.defaultApps()} apps ${actions.appNames().size}"
+                    "say" -> {
+                        debugSay(
+                            intent.getStringExtra("text").orEmpty(),
+                            intent.getIntExtra("words", 3),
+                            intent.getIntExtra("beatMs", 900).toLong(),
+                            intent.getBooleanExtra("stop", true),
+                            intent.getIntExtra("limitS", 60) * 1000L,
+                            intent.getIntExtra("maxSteps", DEBUG_MAX_STEPS)
+                        )
+                        "saying"
+                    }
+                    "stop" -> { session?.let { listeningFinished(it) }; "stopped listening" }
+                    "dismiss" -> { endSession("dismissed by test"); "dismissed" }
+                    "status" -> session?.let {
+                        "speaking=${it.speaking} finished=${it.finished} busy=${loop?.isActive == true} " +
+                            "steps=${it.stepCount} status=${it.status}"
+                    } ?: "no session"
                     else -> actions.run(Decision(tool, args, 0), screen)
                 }
                 Log.i(DEBUG_TAG, "RESULT $tool: $result")
@@ -299,10 +321,10 @@ class VoiceController(
 
     // --------------------------------------------------------------- listening
 
-    private fun newSession(): Session {
+    private fun newSession(alwaysRecord: Boolean = false): Session {
         session?.let { closeLog(it, "replaced by a new session") }
         val started = SystemClock.elapsedRealtime()
-        val log = if (config.recordSessions) SessionLog() else null
+        val log = if (config.recordSessions || alwaysRecord) SessionLog() else null
         val screen = ScreenReader.capture(service)
         val s = Session(screen, apps, defaults, settings.names())
         if (log != null) {
@@ -382,22 +404,7 @@ class VoiceController(
         val transcriber = Transcriber(
             apiKey = config.deepgramKey,
             carryOver = carryOver,
-            onTranscript = { text ->
-                if (session === current) {
-                    current.transcript = text
-                    current.lastHeardAt = SystemClock.elapsedRealtime()
-                    current.paused = false
-                    current.log?.setTranscript(text)
-                    render()
-                    settleSoon(current)
-                    // The recogniser normally reports a pause itself; this covers the times it does not.
-                    pauseWatch?.cancel()
-                    pauseWatch = scope.launch {
-                        delay(PAUSE_FALLBACK_MS)
-                        paused(current, "quiet")
-                    }
-                }
-            },
+            onTranscript = { text -> heard(current, text) },
             onError = { message ->
                 if (session === current) {
                     current.speaking = false
@@ -409,18 +416,7 @@ class VoiceController(
                     dismissLater(6000)
                 }
             },
-            onFinished = {
-                if (session === current && current.speaking) {
-                    current.speaking = false
-                    debounce?.cancel()
-                    current.version++
-                    current.trigger = "release"
-                    current.settledAfterMs = 0
-                    current.log?.event("listening_finished")
-                    render()
-                    kick()
-                }
-            },
+            onFinished = { listeningFinished(current) },
             keyterms = keyterms,
             onPause = { paused(current, "recogniser") },
             onEvent = { name, fields -> current.log?.event(name, fields) }
@@ -429,6 +425,88 @@ class VoiceController(
         s.transcriber = transcriber
         transcriber.start()
         render()
+    }
+
+    /** The transcript grew or changed. */
+    private fun heard(current: Session, text: String) {
+        if (session !== current) return
+        current.transcript = text
+        current.lastHeardAt = SystemClock.elapsedRealtime()
+        current.paused = false
+        current.log?.setTranscript(text)
+        render()
+        settleSoon(current)
+        // The recogniser normally reports a pause itself; this covers the times it does not.
+        pauseWatch?.cancel()
+        pauseWatch = scope.launch {
+            delay(PAUSE_FALLBACK_MS)
+            paused(current, "quiet")
+        }
+    }
+
+    /** The microphone is off and the last words are in. */
+    private fun listeningFinished(current: Session) {
+        if (session !== current || !current.speaking) return
+        current.speaking = false
+        debounce?.cancel()
+        current.version++
+        current.trigger = "release"
+        current.settledAfterMs = 0
+        current.log?.event("listening_finished")
+        render()
+        kick()
+    }
+
+    /**
+     * Test hook: an instruction arrives as typed words instead of speech, a
+     * few at a time at talking pace, then a pause, and optionally the stop
+     * tap. Everything after the words (deciding, acting, recording) is the
+     * real thing. Always recorded, so the run can be read back afterwards.
+     */
+    private fun debugSay(
+        text: String, wordsPerBeat: Int, beatMs: Long, thenStop: Boolean, limitMs: Long, maxSteps: Int
+    ) {
+        dismiss?.cancel()
+        var s = session
+        if (s == null || s.finished) {
+            loop?.cancel()
+            clearHighlight()
+            s = newSession(alwaysRecord = true)
+        }
+        s.transcriber?.cancel()
+        s.transcriber = null
+        s.speaking = true
+        s.paused = false
+        s.status = LISTENING
+        val current = s
+        // A test must not be able to run up a bill: it gets a fixed number of steps and a hard stop.
+        current.maxSteps = maxSteps.coerceIn(1, MAX_STEPS)
+        testLimit?.cancel()
+        testLimit = scope.launch {
+            delay(limitMs.coerceIn(5_000, DEBUG_LIMIT_MAX_MS))
+            if (session === current) endSession("test time limit reached")
+        }
+        current.log?.event(
+            "typed_instruction",
+            mapOf("words" to text.split(' ').size, "limitMs" to limitMs, "maxSteps" to current.maxSteps)
+        )
+        val before = if (current.transcript.isBlank()) "" else current.transcript + " [the user paused, then went on:] "
+        render()
+        scope.launch {
+            val words = text.trim().split(' ').filter { it.isNotBlank() }
+            var said = 0
+            while (said < words.size && session === current) {
+                delay(beatMs)
+                said = minOf(words.size, said + wordsPerBeat)
+                heard(current, before + words.take(said).joinToString(" "))
+            }
+            delay(Transcriber.PAUSE_MS.toLong())
+            paused(current, "typed")
+            if (thenStop) {
+                delay(DEBUG_STOP_AFTER_MS)
+                listeningFinished(current)
+            }
+        }
     }
 
     private fun stopListening() {
@@ -500,8 +578,8 @@ class VoiceController(
                 }
                 return
             }
-            if (s.stepCount >= MAX_STEPS) {
-                s.status = "Stopped after $MAX_STEPS steps."
+            if (s.stepCount >= s.maxSteps) {
+                s.status = "Stopped after ${s.maxSteps} steps."
                 s.finished = true
                 render()
                 dismissLater(8000)
@@ -541,7 +619,8 @@ class VoiceController(
                         apps = s.apps,
                         defaults = s.defaults,
                         paused = s.speaking && s.paused,
-                        names = s.names
+                        names = s.names,
+                        notes = s.notes.toList()
                     )
                 )
             } catch (e: VoiceAgentException) {
@@ -570,6 +649,10 @@ class VoiceController(
             }
             entry["tool"] = decision.tool
             entry["args"] = decision.args
+            decision.note?.let { note ->
+                s.notes += note.take(NOTE_CHARS)
+                while (s.notes.size > NOTES_KEPT) s.notes.removeAt(0)
+            }
             s.decidedVersion = version
             s.finished = false
             val seconds = "%.1fs".format(decision.elapsedMs / 1000.0)
@@ -654,6 +737,18 @@ class VoiceController(
                     val settling = SystemClock.elapsedRealtime()
                     try {
                         if (decision.tool != "copy" && result.startsWith("ok")) settle(screen.text)
+                        // A scroll is only useful if it says where it landed; "ok" alone leads to scrolling in circles.
+                        if (decision.tool == "scroll" && result.startsWith("ok")) {
+                            val after = ScreenReader.capture(service)
+                            val landed = VoiceControllerMath.scrollOutcome(
+                                changed = after.text != screen.text,
+                                list = decision.int("id")?.let { after.line(it) }
+                            )
+                            entry["result"] = landed
+                            if (s.steps.lastOrNull()?.tool == "scroll") {
+                                s.steps[s.steps.lastIndex] = s.steps.last().copy(result = landed)
+                            }
+                        }
                     } finally {
                         // The outline marked where the step landed; the screen has moved on.
                         if (decision.args["id"] != null) clearHighlight()
@@ -701,6 +796,7 @@ class VoiceController(
         debounce?.cancel()
         silence?.cancel()
         pauseWatch?.cancel()
+        testLimit?.cancel()
         loop?.cancel()
         session?.transcriber?.cancel()
         session?.let {
@@ -844,6 +940,14 @@ class VoiceController(
         const val LOOK_AGAIN_MS = 600L
         /** Without new words for this long, the user has paused even if the recogniser did not say so. */
         const val PAUSE_FALLBACK_MS = 1800L
+        /** Typed test instructions: how long after the last word the stop tap comes. */
+        const val DEBUG_STOP_AFTER_MS = 8000L
+        /** Typed test instructions stop themselves: by default after 60 s or 16 steps, never later than this. */
+        const val DEBUG_LIMIT_MAX_MS = 180_000L
+        const val DEBUG_MAX_STEPS = 16
+        /** Notes the model keeps for itself, and how long each may be. */
+        const val NOTES_KEPT = 12
+        const val NOTE_CHARS = 400
         /** How long a paused instruction waits for the user to continue. */
         const val IDLE_MS = 45_000L
         const val MAX_STEPS = 30
@@ -865,6 +969,14 @@ internal object VoiceControllerMath {
         heldMs >= HOLD_MS -> Press.DISMISS
         listening -> Press.STOP_LISTENING
         else -> Press.START_LISTENING
+    }
+
+    /** Where a scroll left its list or page, as the model is told on its next call. */
+    fun scrollOutcome(changed: Boolean, list: NodeLine?): String = when {
+        !changed -> "ok, but nothing new came into view: that is the end in this direction"
+        list != null && list.shownFrom >= 0 && list.rows > 0 ->
+            "ok: now showing rows ${list.shownFrom + 1}-${list.shownTo + 1} of ${list.rows}"
+        else -> "ok: different content is in view now"
     }
 
     /** What a "look again" found, as the model is told on its next call. */

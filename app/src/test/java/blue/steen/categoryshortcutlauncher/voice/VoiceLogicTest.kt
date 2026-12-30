@@ -432,4 +432,21 @@ class VoiceLogicTest {
         assertTrue(block.contains("Basedash, Wife Lady"))
         assertFalse(VoiceAgent.startingScreenBlock(input.copy(names = emptyList())).contains("NAMES THE USER USES"))
     }
+
+    @Test
+    fun notesFromEarlierScreensAreShownBackAndScrollsSayWhereTheyLanded() {
+        val input = DecisionInput("count them", false, "App: Home\n", "App: Settings\n", emptyList())
+        assertFalse(VoiceAgent.situationBlock(input).contains("YOUR NOTES"))
+        val noted = VoiceAgent.situationBlock(input.copy(notes = listOf("rows 1-10: 3 mention Google", "rows 11-19: 1 more")))
+        assertTrue(noted.contains("YOUR NOTES FROM EARLIER SCREENS"))
+        assertTrue(noted.contains("- rows 1-10: 3 mention Google\n- rows 11-19: 1 more\n"))
+        assertTrue(noted.indexOf("YOUR NOTES") < noted.indexOf("CURRENT SCREEN"))
+        assertEquals("rows 1-10: none", Decision("scroll", mapOf("note" to " rows 1-10: none "), 0).note)
+        assertNull(Decision("scroll", mapOf("note" to "  "), 0).note)
+
+        val list = NodeLine(6, 0, "RecyclerView", rows = 84, columns = 1, shownFrom = 9, shownTo = 18)
+        assertEquals("ok: now showing rows 10-19 of 84", VoiceControllerMath.scrollOutcome(true, list))
+        assertTrue(VoiceControllerMath.scrollOutcome(false, list).contains("nothing new came into view"))
+        assertEquals("ok: different content is in view now", VoiceControllerMath.scrollOutcome(true, null))
+    }
 }

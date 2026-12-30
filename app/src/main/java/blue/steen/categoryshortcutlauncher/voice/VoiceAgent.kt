@@ -37,7 +37,9 @@ data class DecisionInput(
     /** The microphone is open but the user has stopped talking for a moment. */
     val paused: Boolean = false,
     /** Names the user is known to use, correctly spelled. */
-    val names: List<String> = emptyList()
+    val names: List<String> = emptyList(),
+    /** What the model wrote down on earlier steps to remember, oldest first. */
+    val notes: List<String> = emptyList()
 )
 
 /** The single next step the model chose. */
@@ -48,6 +50,8 @@ data class Decision(
     val stats: CallStats? = null
 ) {
     val label: String get() = (args["step"] as? String)?.takeIf { it.isNotBlank() } ?: tool
+    /** Something the model wants to remember from the screen it just read. */
+    val note: String? get() = (args["note"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
     fun string(key: String): String? = args[key] as? String
     fun int(key: String): Int? = (args[key] as? Number)?.toInt()
 }
@@ -188,6 +192,10 @@ class VoiceAgent {
             input.steps.forEachIndexed { i, s ->
                 append("${i + 1}. ${s.tool} — ${s.label} → ${s.result}\n")
             }
+            if (input.notes.isNotEmpty()) {
+                append("\nYOUR NOTES FROM EARLIER SCREENS (those screens are gone; this is all you kept):\n")
+                input.notes.forEach { append("- ").append(it).append('\n') }
+            }
             append("\nCURRENT SCREEN (node ids in tool calls refer to this):\n")
             append(input.currentScreen ?: "(unchanged: the starting screen above)")
             append("\n\nChoose the single next step.")
@@ -196,6 +204,12 @@ class VoiceAgent {
         private val STEP = mapOf(
             "type" to "string",
             "description" to "Two to five words for the on-screen progress strip, e.g. \"Open Gmail\"."
+        )
+        private val NOTE = mapOf(
+            "type" to "string",
+            "description" to "Optional. What you learned from the CURRENT SCREEN that you will need once it is gone: " +
+                "which rows you have read and what was in them, a running count, a value to use later, what you tried. " +
+                "It is shown back to you on every later call. Keep it short and factual."
         )
         private val NODE = mapOf(
             "type" to "integer",
@@ -212,7 +226,7 @@ class VoiceAgent {
             .description(description)
             .inputSchema(
                 BetaTool.InputSchema.builder()
-                    .properties(JsonValue.from(properties + mapOf("step" to STEP)))
+                    .properties(JsonValue.from(properties + mapOf("step" to STEP, "note" to NOTE)))
                     .required(required + "step")
                     .build()
             )
@@ -311,6 +325,9 @@ You operate an Android phone on behalf of its owner. They have tapped a talk but
 
 How you are called
 You are called many times during one instruction. Each call gives you the live transcript so far, the steps already taken, and the current screen, and you answer by calling exactly one tool: the single next step. After it runs you are called again with the new screen. Nothing carries over between calls except what is written in the input, so read the whole transcript each time.
+
+Memory
+You will not see this screen again once it changes. Whenever the task needs something from it later (rows of a list you are working through, a running count, a value to paste elsewhere, an option you ruled out), write it in the note of the step you take. Your notes come back on every later call, and they are the only memory you have. To work through a long list: note what the rows in view contained, scroll one way, and repeat until the scroll result says nothing new came into view. Never scroll back over rows your notes already cover.
 
 The transcript is live
 It grows while the user speaks and the last words may be cut off or misheard. Start on a step as soon as that part of the instruction is clear, even if the user is still talking, so the work keeps pace with their speech. If the end of the transcript is mid-thought and the next step depends on it, call wait.
