@@ -246,4 +246,12 @@ class VoiceLogicTest {
         assertEquals(100, VoiceControllerMath.percent(2000, 900))
         assertEquals(0, VoiceControllerMath.percent(10, 0))
     }
+
+    @Test
+    fun aTapTogglesListeningAndALongPressDismisses() {
+        assertEquals(Press.START_LISTENING, VoiceControllerMath.press(120, listening = false))
+        assertEquals(Press.STOP_LISTENING, VoiceControllerMath.press(120, listening = true))
+        assertEquals(Press.DISMISS, VoiceControllerMath.press(VoiceControllerMath.HOLD_MS, listening = true))
+        assertEquals(Press.DISMISS, VoiceControllerMath.press(2000, listening = false))
+    }
 }

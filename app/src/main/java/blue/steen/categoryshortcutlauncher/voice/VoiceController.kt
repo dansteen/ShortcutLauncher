@@ -35,10 +35,11 @@ import kotlinx.coroutines.launch
 private const val TAG = "VoiceController"
 
 /**
- * Hold-to-talk voice control. Holding the talk button streams speech to a
- * live transcript; while the user is still speaking, the agent reads the
- * screen and carries out the instruction step by step in the real apps.
- * A quick tap on the button stops and dismisses whatever is going on.
+ * Voice control. A tap on the talk button starts listening and a second tap
+ * stops; speech streams to a live transcript, and while the user is still
+ * speaking the agent reads the screen and carries out the instruction step
+ * by step in the real apps. Pressing and holding the button stops and
+ * dismisses whatever is going on; dragging it moves it.
  */
 class VoiceController(
     private val service: AccessibilityService,
@@ -81,12 +82,14 @@ class VoiceController(
         /** How long the newest words were held before being acted on. */
         var settledAfterMs = 0L
         var trigger = "speech"
+        var lastHeardAt = 0L
     }
 
     private var session: Session? = null
     private var loop: Job? = null
     private var debounce: Job? = null
     private var dismiss: Job? = null
+    private var silence: Job? = null
 
     fun start() {
         scope.launch {
@@ -157,16 +160,14 @@ class VoiceController(
                     startY = params.y
                     moving = false
                     v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                    startListening()
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = event.rawX - downX
                     val dy = event.rawY - downY
-                    // Dragging the held button moves it instead of talking.
+                    // Dragging moves the button and changes nothing else.
                     if (!moving && hypot(dx, dy) > DRAG_DP * density) {
                         moving = true
                         v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                        cancelHold()
                     }
                     if (moving) {
                         val area = screenBounds()
@@ -175,7 +176,7 @@ class VoiceController(
                         runCatching { windowManager.updateViewLayout(v, params) }
                     }
                 }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                MotionEvent.ACTION_UP -> {
                     if (moving) {
                         moving = false
                         val area = screenBounds()
@@ -183,10 +184,23 @@ class VoiceController(
                         val y = VoiceControllerMath.percent(params.y, area.height() - size)
                         settings.update { it.copy(buttonXPercent = x, buttonYPercent = y) }
                     } else {
-                        session?.log?.event("button_up")
-                        // A quick tap means stop; a hold means "that was my instruction".
-                        if (SystemClock.elapsedRealtime() - pressedAt < TAP_MS) endSession("stopped by tap")
-                        else stopListening()
+                        when (VoiceControllerMath.press(
+                            SystemClock.elapsedRealtime() - pressedAt, session?.speaking == true
+                        )) {
+                            Press.DISMISS -> endSession("stopped by press and hold")
+                            Press.STOP_LISTENING -> {
+                                session?.log?.event("tap_to_stop")
+                                stopListening()
+                            }
+                            Press.START_LISTENING -> startListening()
+                        }
+                    }
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    // A touch the system took away (for example by a simulated touch) is not a tap.
+                    if (moving) {
+                        moving = false
+                        placeButton()
                     }
                 }
             }
@@ -222,21 +236,6 @@ class VoiceController(
         return Rect(p.x, p.y, p.x + p.width, p.y + p.height)
     }
 
-    /** The hold turned into a drag: drop what this hold recorded. */
-    private fun cancelHold() {
-        val s = session ?: return
-        s.transcriber?.cancel()
-        s.speaking = false
-        debounce?.cancel()
-        if (s.steps.isEmpty()) {
-            endSession("button moved")
-        } else {
-            s.log?.event("hold_cancelled_by_drag")
-            s.status = "Hold to continue · tap to dismiss"
-            render()
-        }
-    }
-
     // --------------------------------------------------------------- listening
 
     private fun newSession(): Session {
@@ -249,7 +248,7 @@ class VoiceController(
             log.model = config.model.id
             log.app = screen.appPackage
             log.event(
-                "button_down",
+                "tap_to_talk",
                 mapOf(
                     "startingScreen" to log.screen(screen.text),
                     "captureMs" to SystemClock.elapsedRealtime() - started,
@@ -293,12 +292,24 @@ class VoiceController(
             clearHighlight()
             s = newSession()
         } else {
-            s.log?.event("button_down", mapOf("resumed" to true))
+            s.log?.event("tap_to_talk", mapOf("resumed" to true))
         }
         s.transcriber?.cancel()
         s.speaking = true
-        s.status = "Listening…"
+        s.status = LISTENING
+        s.lastHeardAt = SystemClock.elapsedRealtime()
         val current = s
+        // Nobody is holding the button down any more, so a forgotten microphone must stop itself.
+        silence?.cancel()
+        silence = scope.launch {
+            while (session === current && current.speaking) {
+                delay(1000)
+                if (SystemClock.elapsedRealtime() - current.lastHeardAt > SILENCE_MS && current.speaking) {
+                    current.log?.event("stopped_listening_after_silence")
+                    stopListening()
+                }
+            }
+        }
         // Speech after a pause continues the same instruction (for example, dictating a reply).
         val carryOver = if (s.transcript.isBlank()) "" else s.transcript + " [the user paused, then went on:]"
         val transcriber = Transcriber(
@@ -307,6 +318,7 @@ class VoiceController(
             onTranscript = { text ->
                 if (session === current) {
                     current.transcript = text
+                    current.lastHeardAt = SystemClock.elapsedRealtime()
                     current.log?.setTranscript(text)
                     render()
                     settleSoon(current)
@@ -466,7 +478,7 @@ class VoiceController(
             when (decision.tool) {
                 "wait" -> {
                     log?.step(entry)
-                    s.status = if (s.speaking) "Listening…" else "Hold to continue · tap to dismiss"
+                    s.status = if (s.speaking) LISTENING else "Tap to continue · hold to dismiss"
                     render()
                     if (!s.speaking && s.version == version) dismissLater(IDLE_MS)
                 }
@@ -534,6 +546,7 @@ class VoiceController(
     private fun endSession(reason: String) {
         dismiss?.cancel()
         debounce?.cancel()
+        silence?.cancel()
         loop?.cancel()
         session?.transcriber?.cancel()
         session?.let { closeLog(it, reason) }
@@ -664,8 +677,9 @@ class VoiceController(
     }
 
     private companion object {
-        /** A press shorter than this is a tap (stop), not a hold (talk). */
-        const val TAP_MS = 300L
+        const val LISTENING = "Listening… tap to finish"
+        /** Listening stops by itself after this long without any new words. */
+        const val SILENCE_MS = 20_000L
         /** New words must hold still this long before they are acted on. */
         const val SETTLE_SPEECH_MS = 350L
         /** Time an app gets to react to a step before the screen is read again. */
@@ -673,14 +687,26 @@ class VoiceController(
         /** How long a paused instruction waits for the user to continue. */
         const val IDLE_MS = 45_000L
         const val MAX_STEPS = 30
-        /** Moving a held button farther than this turns the hold into a drag. */
+        /** Moving a pressed button farther than this is a drag, not a tap. */
         const val DRAG_DP = 28
         /** Lines of speech shown at once; older lines scroll away. */
         const val TRANSCRIPT_LINES = 3
     }
 }
 
+internal enum class Press { START_LISTENING, STOP_LISTENING, DISMISS }
+
 internal object VoiceControllerMath {
+    /** A press at least this long, without dragging, stops and dismisses everything. */
+    const val HOLD_MS = 600L
+
+    /** What a press on the talk button that did not move means. */
+    fun press(heldMs: Long, listening: Boolean): Press = when {
+        heldMs >= HOLD_MS -> Press.DISMISS
+        listening -> Press.STOP_LISTENING
+        else -> Press.START_LISTENING
+    }
+
     /** A dragged position as a percentage of the room the button has to move in. */
     fun percent(position: Int, room: Int): Int =
         if (room <= 0) 0 else (position * 100.0 / room).roundToInt().coerceIn(0, 100)

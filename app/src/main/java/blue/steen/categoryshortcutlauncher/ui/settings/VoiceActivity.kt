@@ -96,9 +96,10 @@ class VoiceActivity : ComponentActivity() {
         ) {
             Text("Voice control", style = MaterialTheme.typography.titleLarge)
             Text(
-                "Hold the talk button and say what to do with what is on screen. " +
-                    "It works in the real apps while you speak and stops before sending anything. " +
-                    "Tap the button to stop.",
+                "Tap the talk button and say what to do with what is on screen; tap again when you " +
+                    "have finished speaking. It works in the real apps while you speak and stops " +
+                    "before sending anything. Press and hold the button to stop and dismiss it, " +
+                    "or drag it to move it.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.outline,
                 modifier = Modifier.padding(bottom = 12.dp)
@@ -123,7 +124,7 @@ class VoiceActivity : ComponentActivity() {
 
             Text("Microphone", style = MaterialTheme.typography.titleMedium)
             if (micGranted) {
-                Text("Allowed. It records only while the button is held.", style = MaterialTheme.typography.bodySmall)
+                Text("Allowed. It records only from your tap until you tap again, or after 20 seconds of silence.", style = MaterialTheme.typography.bodySmall)
             } else {
                 Button(onClick = { askMic.launch(Manifest.permission.RECORD_AUDIO) }) {
                     Text("Allow microphone")

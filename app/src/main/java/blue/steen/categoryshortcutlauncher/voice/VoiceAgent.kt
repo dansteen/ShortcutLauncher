@@ -255,7 +255,7 @@ class VoiceAgent {
         )
 
         internal val SYSTEM_PROMPT = """
-You operate an Android phone on behalf of its owner. They are holding a talk button and speaking an instruction, and they are watching the screen while you work. The point is to spare them fiddly work on a small touch screen, so you act in the real apps, visibly, the way they would by hand.
+You operate an Android phone on behalf of its owner. They have tapped a talk button and are speaking an instruction, and they are watching the screen while you work. The point is to spare them fiddly work on a small touch screen, so you act in the real apps, visibly, the way they would by hand.
 
 How you are called
 You are called many times during one instruction. Each call gives you the live transcript so far, the steps already taken, and the current screen, and you answer by calling exactly one tool: the single next step. After it runs you are called again with the new screen. Nothing carries over between calls except what is written in the input, so read the whole transcript each time.
