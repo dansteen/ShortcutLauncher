@@ -2,6 +2,7 @@ package blue.steen.categoryshortcutlauncher.voice
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -292,5 +293,83 @@ class VoiceLogicTest {
         assertEquals(Press.STOP_LISTENING, VoiceControllerMath.press(120, listening = true))
         assertEquals(Press.DISMISS, VoiceControllerMath.press(VoiceControllerMath.HOLD_MS, listening = true))
         assertEquals(Press.DISMISS, VoiceControllerMath.press(2000, listening = false))
+    }
+
+    @Test
+    fun aPauseIsToldApartFromSpeakingAndFromStopping() {
+        val input = DecisionInput("In Brave, find the tab for base dash.", true, "App: Home\n", null, emptyList())
+        assertTrue(VoiceAgent.situationBlock(input).contains("the user is still speaking"))
+        val paused = VoiceAgent.situationBlock(input.copy(paused = true))
+        assertTrue(paused.contains("the user has paused"))
+        assertFalse(paused.contains("still speaking"))
+        // Once the microphone is off, a pause no longer matters.
+        assertTrue(VoiceAgent.situationBlock(input.copy(stillSpeaking = false, paused = true)).contains("has stopped speaking"))
+    }
+
+    @Test
+    fun theRecogniserReportsWhenTheSpeakerStops() {
+        val buffer = TranscriptBuffer()
+        buffer.accept("""{"type":"Results","is_final":false,"channel":{"alternatives":[{"transcript":"open gmail"}]}}""")
+        assertFalse(buffer.lastSpeechFinal)
+        buffer.accept("""{"type":"Results","is_final":true,"speech_final":true,"channel":{"alternatives":[{"transcript":"open gmail"}]}}""")
+        assertTrue(buffer.lastSpeechFinal)
+        buffer.accept("""{"type":"Results","is_final":false,"channel":{"alternatives":[{"transcript":"and"}]}}""")
+        assertFalse(buffer.lastSpeechFinal)
+    }
+
+    @Test
+    fun defaultAppsAreListedForKindsOfApp() {
+        val input = DecisionInput(
+            "open the browser", true, "App: Home\n", null, emptyList(),
+            apps = listOf("Brave", "Chrome"), defaults = linkedMapOf("web browser" to "Brave", "email" to "Gmail")
+        )
+        val block = VoiceAgent.startingScreenBlock(input)
+        assertTrue(block.contains("web browser: Brave; email: Gmail"))
+        assertTrue(block.indexOf("DEFAULT APPS") < block.indexOf("STARTING SCREEN"))
+        assertFalse(VoiceAgent.startingScreenBlock(input.copy(defaults = emptyMap())).contains("DEFAULT APPS"))
+    }
+
+    @Test
+    fun lookingAgainAtAnUnchangedScreenSaysToStopLooking() {
+        assertTrue(VoiceControllerMath.lookResult(true, 0).contains("changed"))
+        assertEquals("the screen is the same as before", VoiceControllerMath.lookResult(false, 1))
+        assertTrue(VoiceControllerMath.lookResult(false, 2).contains("Do not look again"))
+    }
+
+    @Test
+    fun touchesAreAimedAwayFromTheKeyboardToo() {
+        val body = android.graphics.Rect(0, 800, 1000, 1600)
+        val keyboard = android.graphics.Rect(0, 1100, 1000, 2000)
+        val button = android.graphics.Rect(450, 900, 550, 1000)
+        // Center (500,1200) is under the keyboard; the spot near the top (500,960) is under the button.
+        assertEquals(null, VoiceGuard.tapPoint(android.graphics.Rect(0, 1200, 1000, 1600), listOf(keyboard)))
+        val point = VoiceGuard.tapPoint(body, listOf(button, keyboard))
+        assertNotNull(point)
+        assertFalse(keyboard.contains(point!!.first.toInt(), point.second.toInt()))
+        assertFalse(button.contains(point.first.toInt(), point.second.toInt()))
+    }
+
+    @Test
+    fun typedTextCanReplaceOrGoBeforeOrAfterWhatIsThere() {
+        val signature = "Dan\nFounder"
+        assertEquals("Any news?", VoiceGuard.compose(signature, "Any news?", "replace"))
+        assertEquals("Any news?\n\nDan\nFounder", VoiceGuard.compose(signature, "Any news?", "start"))
+        assertEquals("Dan\nFounder Any news?", VoiceGuard.compose(signature, "Any news?", "end"))
+        assertEquals("Julian Haffner", VoiceGuard.compose("Haffner", "Julian", "start"))
+        assertEquals("Julian", VoiceGuard.compose("", "Julian", "start"))
+    }
+
+    @Test
+    fun expectedWordsPutUsedAppsFirstAndStayWithinTheBudget() {
+        val apps = listOf("Brave", "Calendar", "Gmail", "A Very Long App Name Indeed") + (1..60).map { "App$it" }
+        val terms = VoiceGuard.keyterms(listOf("Gmail", "Uninstalled"), listOf("Brave"), apps)
+        assertEquals(listOf("Gmail", "Brave", "Calendar"), terms.take(3))
+        assertEquals(40, terms.size)
+        assertFalse(terms.contains("Uninstalled"))
+        assertFalse(terms.contains("A Very Long App Name Indeed"))
+        val url = Transcriber.listenUrl(listOf("Brave", "Google Maps"))
+        assertTrue(url.contains("&endpointing=600"))
+        assertTrue(url.endsWith("&keyterm=Brave&keyterm=Google%20Maps"))
+        assertFalse(Transcriber.listenUrl(emptyList()).contains("keyterm"))
     }
 }

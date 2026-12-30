@@ -31,7 +31,11 @@ data class DecisionInput(
     val currentScreen: String?,
     val steps: List<StepRecord>,
     /** Names of the installed apps, fixed for the session. */
-    val apps: List<String> = emptyList()
+    val apps: List<String> = emptyList(),
+    /** The phone's default app for each kind of task ("web browser" to "Brave"). */
+    val defaults: Map<String, String> = emptyMap(),
+    /** The microphone is open but the user has stopped talking for a moment. */
+    val paused: Boolean = false
 )
 
 /** The single next step the model chose. */
@@ -160,12 +164,20 @@ class VoiceAgent {
         internal fun startingScreenBlock(input: DecisionInput): String =
             (if (input.apps.isEmpty()) "" else "INSTALLED APPS (the only names open_app accepts):\n" +
                 input.apps.joinToString(", ") + "\n\n") +
+                (if (input.defaults.isEmpty()) "" else "DEFAULT APPS (what the user means by the kind of app alone):\n" +
+                    input.defaults.entries.joinToString("; ") { "${it.key}: ${it.value}" } + "\n\n") +
                 "STARTING SCREEN (what was open when the user began speaking; \"this page\" and similar refer to it):\n" +
                 input.startingScreen
 
         internal fun situationBlock(input: DecisionInput): String = buildString {
             append("TRANSCRIPT SO FAR")
-            append(if (input.stillSpeaking) " (the user is still speaking; the end may be incomplete):\n" else " (the user has stopped speaking):\n")
+            append(
+                when {
+                    !input.stillSpeaking -> " (the user has stopped speaking):\n"
+                    input.paused -> " (the user has paused; the microphone is still open, so they may add more or correct you):\n"
+                    else -> " (the user is still speaking; the end may be incomplete):\n"
+                }
+            )
             append(input.transcript.ifBlank { "(nothing yet)" })
             append("\n\nSTEPS TAKEN SO FAR:\n")
             if (input.steps.isEmpty()) append("(none)\n")
@@ -205,8 +217,9 @@ class VoiceAgent {
         internal val TOOLS: List<BetaTool> = listOf(
             tool(
                 "highlight",
-                "Outline one node so the user can see which thing you understood them to mean. " +
-                    "Use it the first time you identify something they referred to, before acting on it. Changes nothing.",
+                "Outline one node to show the user something without acting on it: the thing they asked you to find, " +
+                    "or which of several you took them to mean when the next step is not yet clear. Changes nothing. " +
+                    "Never use it just before tap, type, press_enter or scroll on the same node; those outline their own target.",
                 mapOf("id" to NODE), listOf("id")
             ),
             tool(
@@ -216,11 +229,16 @@ class VoiceAgent {
             ),
             tool(
                 "type",
-                "Put text into an editable field. Replaces what is there unless append is true.",
+                "Put text into an editable field. Works without tapping the field first.",
                 mapOf(
                     "id" to NODE,
                     "text" to mapOf("type" to "string"),
-                    "append" to mapOf("type" to "boolean", "description" to "Add to the existing text instead of replacing it.")
+                    "where" to mapOf(
+                        "type" to "string",
+                        "enum" to listOf("replace", "start", "end"),
+                        "description" to "replace (the default) swaps out what is there. start puts the text before it, " +
+                            "for example a note above a signature or a quoted message. end adds it after."
+                    )
                 ),
                 listOf("id", "text")
             ),
@@ -254,7 +272,8 @@ class VoiceAgent {
             tool(
                 "look_again",
                 "The screen is still loading or mid-change (a spinner, an empty list that should have rows). " +
-                    "Read it again in a moment before deciding."
+                    "Read it again in a moment before deciding. If the result says it has not changed, it is not loading: " +
+                    "act on what is there, try another way, or call done."
             ),
             tool(
                 "wait",
@@ -277,22 +296,26 @@ You are called many times during one instruction. Each call gives you the live t
 The transcript is live
 It grows while the user speaks and the last words may be cut off or misheard. Start on a step as soon as that part of the instruction is clear, even if the user is still talking, so the work keeps pace with their speech. If the end of the transcript is mid-thought and the next step depends on it, call wait.
 
+The microphone stays open until the user taps again, so they often go quiet while watching you work. When you are told the user has paused, take what they have said as complete: carry on through every step it calls for and do not wait for more, unless the last sentence is plainly cut off mid-thought. Call wait only once nothing they have said is left to do.
+
 The user corrects themselves as they watch. "Grab the table on this page. No, the other table" means the earlier choice was wrong. On every call, compare the transcript with the steps taken: if a step no longer matches what the user wants, first undo it (press back, reopen the right thing, retype the field), then carry on. Do not repeat steps that are still right.
 
 What the user is referring to
-"This page", "that table", "the message from Dana" refer to the STARTING SCREEN. Anything on that page counts, including content marked offscreen; when two things fit equally, prefer the one that is not offscreen. The first time you work out which thing they mean, and it is on the current screen, call highlight so they can see your choice. Take the actual data (rows, addresses, text) from the screen content you are given; never invent values.
+"This page", "that table", "the message from Dana" refer to the STARTING SCREEN. Anything on that page counts, including content marked offscreen; when two things fit equally, prefer the one that is not offscreen. Take the actual data (rows, addresses, text) from the screen content you are given; never invent values.
 
 Names
-You are given the list of installed apps. A name the user says that is not in that list is not an app: it is most likely something inside the most relevant app, such as an account, inbox, folder, label, channel, workspace, project or contact. Open that app and look for the name there (account switchers, menus, search) rather than giving up or substituting something else. A category word ("email", "browser", "messages", "calendar") means the app of that kind from the list; if the name just before it is not an app, the two belong together ("the Acme email" is the Acme account in the mail app). While the user is still speaking and a name could still be the start of a longer phrase, call wait.
+You are given the list of installed apps. A name the user says that is not in that list is not an app: it is most likely something inside the most relevant app, such as an account, inbox, folder, label, channel, workspace, project or contact. Open that app and look for the name there (account switchers, menus, search) rather than giving up or substituting something else. A kind of app said on its own ("email", "the browser", "messages") means the one named under DEFAULT APPS when that kind is listed there, otherwise the app of that kind from the installed list; if the name just before it is not an app, the two belong together ("the Acme email" is the Acme account in the mail app). An app name or a kind of app is enough to act on: open it at once, even mid-sentence. The only reason to wait on a name is that the user is still speaking and the last words are a name that is not in the list, which may be the start of a longer phrase.
 
 Pace
-Each call costs the user a second or two, so do not spend calls confirming what you already know. Highlight only before acting on something, never after. Once a step has succeeded, do not undo it just to check it; go back only when the screen shows it was the wrong choice or the user says so. As soon as the screen shows what was asked for, call done. If the screen looks unfinished, call look_again instead of acting on it. If the screen says a list or table continues and you need the rest, scroll it.
+Each call costs the user a second or two, so do not spend calls confirming what you already know. Acting on a node outlines it for the user, so do not highlight something you are about to act on, or something you have just acted on. Once a step has succeeded, do not undo it just to check it; go back only when the screen shows it was the wrong choice or the user says so. As soon as the screen shows what was asked for, call done. If the screen looks unfinished, call look_again instead of acting on it. If the screen says a list or table continues and you need the rest, scroll it.
 
 Screen format
 Each line is one node: [id] Role "text" (description) then properties such as clickable, editable, scrollable, checked, focused, offscreen, and for tables and lists their size (rows x columns) and each cell's position (r3 c2). Indentation shows nesting. Ids are only valid for the screen they were listed on, and tool calls always use ids from the CURRENT SCREEN.
 
 Limits
-Never send, post, submit or publish anything. Get everything ready, such as the right conversation open and the text typed in the box, then call done and leave the final tap to the user. Do not delete things, change settings, or buy anything unless the user asked for exactly that, and even then stop before the final confirmation.
+Taps that commit the user to something are theirs to make. That is any tap that cannot be taken back with Back: sending, posting, submitting or publishing; agreeing, accepting, allowing or signing in; buying; deleting; changing a setting. Get everything ready, such as the right conversation open and the text typed in the box, then call done and leave that tap to the user. If the user asked for exactly such a change, go as far as the final confirmation and stop there.
+
+An unexpected screen is a sign, not an obstacle. If a step lands you somewhere the instruction did not expect (a welcome or setup flow, a sign-in page, a paywall, a permission or update prompt, an app that is not the one meant), do not work your way through it. It usually means a wrong turn: go back and take the right one if you can see it, otherwise call done and say what is in the way. A plain dismissal that commits to nothing ("Not now", "Skip", closing a tip) is fine when the screen behind it is the one you wanted.
 If a step fails, try one other way; if that fails too, call done and say what stopped you.
 When a command ends with you ready to take dictation (for example "reply to Abdullah"), open the reply box, then call wait. What the user says next is the text to type.
 """.trimIndent()

@@ -6,11 +6,14 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Path
 import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
+import android.net.Uri
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 
 /** Code-level limits on what a step may touch, independent of what the model was told. */
 object VoiceGuard {
@@ -39,12 +42,44 @@ object VoiceGuard {
      * button) is on top of that spot, in which case another spot inside the
      * target. Null when the button covers every candidate.
      */
-    fun tapPoint(target: Rect, avoid: Rect?): Pair<Float, Float>? {
-        val candidates = listOf(0.5f to 0.5f, 0.2f to 0.5f, 0.8f to 0.5f, 0.5f to 0.2f, 0.5f to 0.8f)
+    fun tapPoint(target: Rect, avoid: Rect?): Pair<Float, Float>? = tapPoint(target, listOfNotNull(avoid))
+
+    /** The same, steering clear of several things at once (the talk button, the keyboard). */
+    fun tapPoint(target: Rect, avoid: List<Rect>): Pair<Float, Float>? {
+        val candidates = listOf(
+            0.5f to 0.5f, 0.2f to 0.5f, 0.8f to 0.5f, 0.5f to 0.2f, 0.5f to 0.8f,
+            0.2f to 0.2f, 0.8f to 0.2f, 0.2f to 0.8f, 0.8f to 0.8f
+        )
         return candidates
             .map { (fx, fy) -> target.left + target.width() * fx to target.top + target.height() * fy }
-            .firstOrNull { (x, y) -> avoid == null || !avoid.contains(x.toInt(), y.toInt()) }
+            .firstOrNull { (x, y) -> avoid.none { it.contains(x.toInt(), y.toInt()) } }
     }
+
+    /**
+     * The text a field should hold after typing [wanted] into it: in place of
+     * what is there, or before or after it. Multi-line text (a message body
+     * with a signature) gets a blank line between the two; a single line, a space.
+     */
+    fun compose(existing: String, wanted: String, where: String): String {
+        if (existing.isBlank() || where == "replace") return wanted
+        val gap = if (existing.contains('\n')) "\n\n" else " "
+        return when (where) {
+            "start" -> wanted + gap + existing.trimStart()
+            else -> if (existing.endsWith(" ") || existing.endsWith("\n")) existing + wanted else "$existing $wanted"
+        }
+    }
+
+    /**
+     * Names worth telling the speech recogniser to expect: apps opened by
+     * voice before, then the default apps, then the rest, within the
+     * recogniser's small budget.
+     */
+    fun keyterms(used: List<String>, defaults: Collection<String>, apps: List<String>, max: Int = 40): List<String> =
+        (used.filter { it in apps } + defaults + apps)
+            .map { it.trim() }
+            .filter { it.length in 2..30 && it.split(' ').size <= 3 }
+            .distinctBy { it.lowercase() }
+            .take(max)
 
     private fun words(text: String): String =
         " " + text.lowercase().split(Regex("[^\\p{L}\\p{N}]+")).filter { it.isNotEmpty() }.joinToString(" ") + " "
@@ -101,6 +136,12 @@ class VoiceActions(private val service: AccessibilityService) {
     /** Where the talk button is, so a touch is never aimed at it. */
     var avoid: () -> Rect? = { null }
 
+    /** Where the on-screen keyboard is, if it is up. */
+    private fun keyboardRect(): Rect? = runCatching {
+        service.windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+            ?.let { window -> Rect().also { window.getBoundsInScreen(it) } }
+            ?.takeUnless { it.isEmpty }
+    }.getOrNull()
 
     fun run(decision: Decision, screen: ScreenSnapshot): String = try {
         when (decision.tool) {
@@ -145,8 +186,12 @@ class VoiceActions(private val service: AccessibilityService) {
         // Not clickable through accessibility: touch its center instead.
         val rect = screen.boundsOf(line.id) ?: return "failed: could not tap it"
         if (rect.isEmpty || line.offscreen) return "failed: it is not on screen; scroll to it first"
-        val point = VoiceGuard.tapPoint(rect, avoid())
-            ?: return "failed: the talk button is covering it; the user needs to move the button"
+        // A simulated touch lands on whatever is on top, so never aim one at the keyboard or our button.
+        val keyboard = keyboardRect()
+        val point = VoiceGuard.tapPoint(rect, listOfNotNull(avoid(), keyboard))
+            ?: return if (keyboard != null && Rect.intersects(keyboard, rect)) {
+                "failed: the keyboard is covering it; type into a field directly instead of tapping it, or press back to close the keyboard"
+            } else "failed: the talk button is covering it; the user needs to move the button"
         val path = Path().apply { moveTo(point.first, point.second) }
         val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0, 60))
@@ -159,9 +204,8 @@ class VoiceActions(private val service: AccessibilityService) {
         if (!node.isEditable) return "failed: that is not a text field"
         val wanted = decision.string("text").orEmpty()
         val existing = if (line.text == line.hint) "" else line.text
-        val text = if (decision.args["append"] == true && existing.isNotEmpty()) {
-            if (existing.endsWith(" ") || existing.endsWith("\n")) existing + wanted else "$existing $wanted"
-        } else wanted
+        val where = decision.string("where") ?: if (decision.args["append"] == true) "end" else "replace"
+        val text = VoiceGuard.compose(existing, wanted, where)
         node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
         val args = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
@@ -203,6 +247,36 @@ class VoiceActions(private val service: AccessibilityService) {
             .filter { it.isNotEmpty() }
             .distinct()
             .sortedBy { it.lowercase() }
+    }
+
+    /**
+     * The app the phone itself opens for each kind of task, by the name under
+     * its icon. A kind with no single default set is left out.
+     */
+    fun defaultApps(): Map<String, String> {
+        val pm = service.packageManager
+        val query = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val labels = HashMap<String, String>()
+        pm.queryIntentActivities(query, 0).forEach {
+            labels.putIfAbsent(it.activityInfo.packageName, it.loadLabel(pm).toString().trim())
+        }
+        val kinds = listOf(
+            "web browser" to Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com"))
+                .addCategory(Intent.CATEGORY_BROWSABLE),
+            "email" to Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:")),
+            "text messages" to Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:")),
+            "phone calls" to Intent(Intent.ACTION_DIAL, Uri.parse("tel:")),
+            "maps" to Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0"))
+        )
+        val found = LinkedHashMap<String, String>()
+        for ((kind, intent) in kinds) {
+            val pkg = runCatching {
+                pm.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName
+            }.getOrNull() ?: continue
+            // No single default set resolves to the system chooser, which is not an app with an icon.
+            labels[pkg]?.takeIf { it.isNotEmpty() }?.let { found[kind] = it }
+        }
+        return found
     }
 
     private fun openApp(name: String): String {

@@ -34,6 +34,9 @@ class TranscriptBuffer(initial: String = "") {
         private set
     var lastFinal = false
         private set
+    /** The service heard the speaker stop: the latest message closes an utterance. */
+    var lastSpeechFinal = false
+        private set
 
     val text: String
         get() = listOf(settled.toString(), interim).filter { it.isNotBlank() }.joinToString(" ")
@@ -42,6 +45,7 @@ class TranscriptBuffer(initial: String = "") {
     fun accept(message: String): Boolean {
         val json = runCatching { JSONObject(message) }.getOrNull() ?: return false
         if (json.optString("type") != "Results") return false
+        lastSpeechFinal = false
         val words = json.optJSONObject("channel")
             ?.optJSONArray("alternatives")?.optJSONObject(0)
             ?.optString("transcript").orEmpty().trim()
@@ -51,6 +55,7 @@ class TranscriptBuffer(initial: String = "") {
         }
         lastWords = words
         lastFinal = json.optBoolean("is_final")
+        lastSpeechFinal = json.optBoolean("speech_final")
         if (json.optBoolean("is_final")) {
             if (words.isNotEmpty()) {
                 if (settled.isNotEmpty()) settled.append(' ')
@@ -75,6 +80,10 @@ class Transcriber(
     private val onTranscript: (String) -> Unit,
     private val onError: (String) -> Unit,
     private val onFinished: () -> Unit,
+    /** Names the recogniser should expect to hear (app names), most important first. */
+    private val keyterms: List<String> = emptyList(),
+    /** The speaker stopped talking for a moment; the microphone is still open. */
+    private val onPause: () -> Unit = {},
     /** Timeline points for the session recording; may be called from any thread. */
     private val onEvent: (String, Map<String, Any?>) -> Unit = { _, _ -> }
 ) {
@@ -140,11 +149,12 @@ class Transcriber(
                 }
             }
         }
+        connect(keyterms)
+    }
+
+    private fun connect(terms: List<String>) {
         val request = Request.Builder()
-            .url(
-                "wss://api.deepgram.com/v1/listen?model=nova-3&encoding=linear16" +
-                    "&sample_rate=$SAMPLE_RATE&channels=1&interim_results=true&smart_format=true"
-            )
+            .url(listenUrl(terms))
             .header("Authorization", "Token $apiKey")
             .build()
         socket = http.newWebSocket(request, object : WebSocketListener() {
@@ -163,6 +173,7 @@ class Transcriber(
 
             override fun onMessage(webSocket: WebSocket, text: String) {
                 val changed = synchronized(buffer) { buffer.accept(text) }
+                val paused = synchronized(buffer) { buffer.lastSpeechFinal && buffer.text.isNotBlank() }
                 if (changed) {
                     val (words, final, audioEnd) = synchronized(buffer) {
                         Triple(buffer.lastWords, buffer.lastFinal, buffer.audioEndMs)
@@ -178,6 +189,7 @@ class Transcriber(
                     val now = synchronized(buffer) { buffer.text }
                     main.post { if (!finished) onTranscript(now) }
                 }
+                if (paused) main.post { if (!finished && recording) onPause() }
             }
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
@@ -195,6 +207,13 @@ class Transcriber(
                     402 -> "The Deepgram account has no credit."
                     null -> "Could not reach Deepgram: ${t.message ?: t.javaClass.simpleName}"
                     else -> "Deepgram error ${response.code}."
+                }
+                // The expected-words list is an extra: if the service turns the request
+                // down with it, connect again without. No audio has been sent yet.
+                if (response?.code == 400 && terms.isNotEmpty() && !open && !finished) {
+                    onEvent("deepgram_keyterms_rejected", mapOf("count" to terms.size))
+                    connect(emptyList())
+                    return
                 }
                 // After release, a dropped connection just ends the listening.
                 onEvent("deepgram_failed", mapOf("why" to why))
@@ -238,9 +257,17 @@ class Transcriber(
         }
     }
 
-    private companion object {
+    internal companion object {
         const val SAMPLE_RATE = 16000
         /** 50 ms of 16-bit mono audio. */
         const val CHUNK_BYTES = 1600
+        /** Silence after speech that counts as the speaker pausing. */
+        const val PAUSE_MS = 600
+
+        fun listenUrl(keyterms: List<String>): String =
+            "wss://api.deepgram.com/v1/listen?model=nova-3&encoding=linear16" +
+                "&sample_rate=$SAMPLE_RATE&channels=1&interim_results=true&smart_format=true" +
+                "&endpointing=$PAUSE_MS" +
+                keyterms.joinToString("") { "&keyterm=" + java.net.URLEncoder.encode(it, "UTF-8").replace("+", "%20") }
     }
 }

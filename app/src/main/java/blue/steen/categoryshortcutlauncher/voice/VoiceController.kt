@@ -62,7 +62,11 @@ class VoiceController(
     private var stepsView: TextView? = null
     private var highlight: HighlightView? = null
 
-    private class Session(val starting: ScreenSnapshot, val apps: List<String>) {
+    private class Session(
+        val starting: ScreenSnapshot,
+        val apps: List<String>,
+        val defaults: Map<String, String>
+    ) {
         var transcript = ""
         var speaking = false
         var transcriber: Transcriber? = null
@@ -83,19 +87,26 @@ class VoiceController(
         var settledAfterMs = 0L
         var trigger = "speech"
         var lastHeardAt = 0L
+        /** The user went quiet with the microphone still open; cleared by their next words. */
+        var paused = false
+        /** "Look again" steps in a row that found the screen no different. */
+        var sameLooks = 0
     }
 
     private var session: Session? = null
     /** Installed app names, refreshed in the background so a session never waits for them. */
     @Volatile private var apps: List<String> = emptyList()
+    @Volatile private var defaults: Map<String, String> = emptyMap()
     private var loop: Job? = null
     private var debounce: Job? = null
     private var dismiss: Job? = null
     private var silence: Job? = null
+    private var pauseWatch: Job? = null
 
     private fun refreshApps() {
         scope.launch(Dispatchers.IO) {
             runCatching { actions.appNames() }.onSuccess { apps = it }
+            runCatching { actions.defaultApps() }.onSuccess { defaults = it }
         }
     }
 
@@ -252,7 +263,7 @@ class VoiceController(
         val started = SystemClock.elapsedRealtime()
         val log = if (config.recordSessions) SessionLog() else null
         val screen = ScreenReader.capture(service)
-        val s = Session(screen, apps)
+        val s = Session(screen, apps, defaults)
         if (log != null) {
             log.model = config.model.id +
                 if (config.model == VoiceModel.HAIKU && config.skipThinking) " (thinking off)" else ""
@@ -266,7 +277,8 @@ class VoiceController(
                     "chars" to screen.text.length,
                     "windowsRead" to screen.windowsRead,
                     "ownWindowsSkipped" to screen.windowsSkipped,
-                    "installedApps" to s.apps.size
+                    "installedApps" to s.apps.size,
+                    "defaultApps" to s.defaults
                 )
             )
             s.log = log
@@ -309,7 +321,9 @@ class VoiceController(
         s.speaking = true
         s.status = LISTENING
         s.lastHeardAt = SystemClock.elapsedRealtime()
+        s.paused = false
         val current = s
+        val keyterms = VoiceGuard.keyterms(settings.usedApps(), s.defaults.values, s.apps)
         // Nobody is holding the button down any more, so a forgotten microphone must stop itself.
         silence?.cancel()
         silence = scope.launch {
@@ -330,9 +344,16 @@ class VoiceController(
                 if (session === current) {
                     current.transcript = text
                     current.lastHeardAt = SystemClock.elapsedRealtime()
+                    current.paused = false
                     current.log?.setTranscript(text)
                     render()
                     settleSoon(current)
+                    // The recogniser normally reports a pause itself; this covers the times it does not.
+                    pauseWatch?.cancel()
+                    pauseWatch = scope.launch {
+                        delay(PAUSE_FALLBACK_MS)
+                        paused(current, "quiet")
+                    }
                 }
             },
             onError = { message ->
@@ -358,8 +379,11 @@ class VoiceController(
                     kick()
                 }
             },
+            keyterms = keyterms,
+            onPause = { paused(current, "recogniser") },
             onEvent = { name, fields -> current.log?.event(name, fields) }
         )
+        current.log?.event("expected_words", mapOf("count" to keyterms.size))
         s.transcriber = transcriber
         transcriber.start()
         render()
@@ -371,6 +395,22 @@ class VoiceController(
         s.status = "Finishing…"
         s.transcriber?.stop()
         render()
+    }
+
+    /**
+     * The user stopped talking with the microphone still open. Whatever was
+     * decided while they were mid-sentence is asked again, this time knowing
+     * the sentence is over, so the work does not sit waiting for the next tap.
+     */
+    private fun paused(s: Session, source: String) {
+        if (session !== s || !s.speaking || s.paused || s.transcript.isBlank()) return
+        s.paused = true
+        s.log?.event("pause", mapOf("source" to source))
+        // Words still being held will be acted on in a moment and will carry the pause with them.
+        if (debounce?.isActive == true) return
+        s.trigger = "pause"
+        s.version++
+        kick()
     }
 
     /** Act on new words once they have held still for a moment. */
@@ -431,7 +471,8 @@ class VoiceController(
                 "trigger" to s.trigger,
                 "settleSpeechMs" to s.settledAfterMs,
                 "transcript" to s.transcript,
-                "stillSpeaking" to s.speaking
+                "stillSpeaking" to s.speaking,
+                "paused" to (s.speaking && s.paused)
             )
             s.settledAfterMs = 0
             s.trigger = "followup"
@@ -455,7 +496,9 @@ class VoiceController(
                         startingScreen = s.starting.text,
                         currentScreen = screen.text.takeIf { it != s.starting.text },
                         steps = s.steps.toList(),
-                        apps = s.apps
+                        apps = s.apps,
+                        defaults = s.defaults,
+                        paused = s.speaking && s.paused
                     )
                 )
             } catch (e: VoiceAgentException) {
@@ -487,6 +530,7 @@ class VoiceController(
             s.decidedVersion = version
             s.finished = false
             val seconds = "%.1fs".format(decision.elapsedMs / 1000.0)
+            if (decision.tool != "look_again") s.sameLooks = 0
             when (decision.tool) {
                 "wait" -> {
                     log?.step(entry)
@@ -502,13 +546,21 @@ class VoiceController(
                     if (!s.speaking) dismissLater(8000)
                 }
                 "look_again" -> {
-                    entry["settleScreenMs"] = LOOK_AGAIN_MS
-                    log?.step(entry)
                     s.stepCount++
                     s.followUp = true
                     s.status = "Waiting for the screen…"
                     render()
                     delay(LOOK_AGAIN_MS)
+                    // Each call starts from scratch, so the outcome has to be written down
+                    // or the same look is asked for again and again.
+                    val changed = ScreenReader.capture(service).text != screen.text
+                    s.sameLooks = if (changed) 0 else s.sameLooks + 1
+                    val result = VoiceControllerMath.lookResult(changed, s.sameLooks)
+                    if (s.steps.lastOrNull()?.tool == "look_again") s.steps.removeAt(s.steps.lastIndex)
+                    s.steps += StepRecord("look_again", decision.label, result)
+                    entry["settleScreenMs"] = LOOK_AGAIN_MS
+                    entry["result"] = result
+                    log?.step(entry)
                 }
                 "highlight" -> {
                     val id = decision.int("id") ?: -1
@@ -529,8 +581,16 @@ class VoiceController(
                 }
                 else -> {
                     clearHighlight()
+                    // Show what is about to be acted on, so no separate step is spent pointing at it.
+                    decision.int("id")?.let { id ->
+                        val rect = screen.boundsOf(id)
+                        if (rect != null && !rect.isEmpty && screen.line(id)?.offscreen == false) showHighlight(rect)
+                    }
                     val acted = SystemClock.elapsedRealtime()
                     val result = actions.run(decision, screen)
+                    if (decision.tool == "open_app" && result.startsWith("ok: opened ")) {
+                        settings.noteUsedApp(result.removePrefix("ok: opened "))
+                    }
                     entry["actionMs"] = SystemClock.elapsedRealtime() - acted
                     entry["result"] = result
                     entry["target"] = decision.int("id")?.let { screen.line(it) }?.let { ScreenFormat.line(it).trim() }
@@ -540,6 +600,8 @@ class VoiceController(
                     try {
                         if (decision.tool != "copy" && result.startsWith("ok")) settle(screen.text)
                     } finally {
+                        // The outline marked where the step landed; the screen has moved on.
+                        if (decision.args["id"] != null) clearHighlight()
                         entry["settleScreenMs"] = SystemClock.elapsedRealtime() - settling
                         log?.step(entry)
                     }
@@ -583,6 +645,7 @@ class VoiceController(
         dismiss?.cancel()
         debounce?.cancel()
         silence?.cancel()
+        pauseWatch?.cancel()
         loop?.cancel()
         session?.transcriber?.cancel()
         session?.let {
@@ -723,6 +786,8 @@ class VoiceController(
         const val SETTLE_SPEECH_MS = 350L
         /** How long "look again" waits for a screen that is still loading. */
         const val LOOK_AGAIN_MS = 600L
+        /** Without new words for this long, the user has paused even if the recogniser did not say so. */
+        const val PAUSE_FALLBACK_MS = 1800L
         /** How long a paused instruction waits for the user to continue. */
         const val IDLE_MS = 45_000L
         const val MAX_STEPS = 30
@@ -744,6 +809,14 @@ internal object VoiceControllerMath {
         heldMs >= HOLD_MS -> Press.DISMISS
         listening -> Press.STOP_LISTENING
         else -> Press.START_LISTENING
+    }
+
+    /** What a "look again" found, as the model is told on its next call. */
+    fun lookResult(changed: Boolean, sameInARow: Int): String = when {
+        changed -> "the screen changed while waiting"
+        sameInARow >= 2 -> "still the same after $sameInARow looks: it is not loading, this is the screen. " +
+            "Do not look again; act on it, try another way, or call done"
+        else -> "the screen is the same as before"
     }
 
     /** A dragged position as a percentage of the room the button has to move in. */

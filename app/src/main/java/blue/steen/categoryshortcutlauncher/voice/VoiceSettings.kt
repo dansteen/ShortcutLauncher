@@ -67,7 +67,17 @@ class VoiceSettings private constructor(context: Context) {
         state.value = read()
     }
 
+    /** Apps opened by voice, most recent first; they lead the recogniser's expected words. */
+    fun usedApps(): List<String> =
+        (prefs.getString("used_apps", "") ?: "").split('\n').filter { it.isNotBlank() }
+
+    fun noteUsedApp(name: String) {
+        val next = (listOf(name.trim()) + usedApps()).filter { it.isNotBlank() }.distinct().take(USED_APPS)
+        prefs.edit().putString("used_apps", next.joinToString("\n")).apply()
+    }
+
     companion object {
+        private const val USED_APPS = 30
         @Volatile private var instance: VoiceSettings? = null
         fun get(context: Context): VoiceSettings =
             instance ?: synchronized(this) {
