@@ -177,6 +177,23 @@ class VoiceActivity : ComponentActivity() {
                 }
             }
 
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Skip thinking (Haiku only)")
+                    Text(
+                        "Chooses each step without reasoning first. Faster, possibly less careful; " +
+                            "compare the two with session recordings.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.outline
+                    )
+                }
+                Switch(
+                    checked = config.skipThinking,
+                    enabled = config.model == VoiceModel.HAIKU,
+                    onCheckedChange = { on -> settings.update { it.copy(skipThinking = on) } }
+                )
+            }
+
             HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
 
             Text("Talk button position", style = MaterialTheme.typography.titleMedium)

@@ -12,6 +12,7 @@ import com.anthropic.models.beta.messages.BetaContentBlockParam
 import com.anthropic.models.beta.messages.BetaOutputConfig
 import com.anthropic.models.beta.messages.BetaStopReason
 import com.anthropic.models.beta.messages.BetaTextBlockParam
+import com.anthropic.models.beta.messages.BetaThinkingConfigDisabled
 import com.anthropic.models.beta.messages.BetaTool
 import com.anthropic.models.beta.messages.MessageCreateParams
 import java.time.Duration
@@ -28,7 +29,9 @@ data class DecisionInput(
     val startingScreen: String,
     /** Null while the screen is still the one the session started on. */
     val currentScreen: String?,
-    val steps: List<StepRecord>
+    val steps: List<StepRecord>,
+    /** Names of the installed apps, fixed for the session. */
+    val apps: List<String> = emptyList()
 )
 
 /** The single next step the model chose. */
@@ -90,6 +93,10 @@ class VoiceAgent {
                     )
                 )
             TOOLS.forEach { builder.addTool(it) }
+            // Only Haiku can answer without thinking first; the others always think.
+            if (config.model == VoiceModel.HAIKU && config.skipThinking) {
+                builder.thinking(BetaThinkingConfigDisabled.builder().build())
+            }
             // A safety classifier can decline a request; let the API retry it on
             // another model instead of stopping. Haiku has no server-side fallback.
             if (config.model != VoiceModel.HAIKU) {
@@ -151,7 +158,9 @@ class VoiceAgent {
     companion object {
 
         internal fun startingScreenBlock(input: DecisionInput): String =
-            "STARTING SCREEN (what was open when the user began speaking; \"this page\" and similar refer to it):\n" +
+            (if (input.apps.isEmpty()) "" else "INSTALLED APPS (the only names open_app accepts):\n" +
+                input.apps.joinToString(", ") + "\n\n") +
+                "STARTING SCREEN (what was open when the user began speaking; \"this page\" and similar refer to it):\n" +
                 input.startingScreen
 
         internal fun situationBlock(input: DecisionInput): String = buildString {
@@ -243,6 +252,11 @@ class VoiceAgent {
                 mapOf("text" to mapOf("type" to "string")), listOf("text")
             ),
             tool(
+                "look_again",
+                "The screen is still loading or mid-change (a spinner, an empty list that should have rows). " +
+                    "Read it again in a moment before deciding."
+            ),
+            tool(
                 "wait",
                 "Do nothing yet. Use when the instruction is not far enough along to act on, " +
                     "or everything said so far is done and the user may still add more."
@@ -266,7 +280,13 @@ It grows while the user speaks and the last words may be cut off or misheard. St
 The user corrects themselves as they watch. "Grab the table on this page. No, the other table" means the earlier choice was wrong. On every call, compare the transcript with the steps taken: if a step no longer matches what the user wants, first undo it (press back, reopen the right thing, retype the field), then carry on. Do not repeat steps that are still right.
 
 What the user is referring to
-"This page", "that table", "the message from Dana" refer to the STARTING SCREEN. Anything on that page counts, including content marked offscreen; when two things fit equally, prefer the one that is not offscreen. The first time you work out which thing they mean, and it is on the current screen, call highlight so they can see your choice. Take the actual data (rows, addresses, text) from the screen content you are given; never invent values. If the screen says a list or table continues and you need the rest, scroll it.
+"This page", "that table", "the message from Dana" refer to the STARTING SCREEN. Anything on that page counts, including content marked offscreen; when two things fit equally, prefer the one that is not offscreen. The first time you work out which thing they mean, and it is on the current screen, call highlight so they can see your choice. Take the actual data (rows, addresses, text) from the screen content you are given; never invent values.
+
+Names
+You are given the list of installed apps. A name the user says that is not in that list is not an app: it is most likely something inside the most relevant app, such as an account, inbox, folder, label, channel, workspace, project or contact. Open that app and look for the name there (account switchers, menus, search) rather than giving up or substituting something else. A category word ("email", "browser", "messages", "calendar") means the app of that kind from the list; if the name just before it is not an app, the two belong together ("the Acme email" is the Acme account in the mail app). While the user is still speaking and a name could still be the start of a longer phrase, call wait.
+
+Pace
+Each call costs the user a second or two, so do not spend calls confirming what you already know. Highlight only before acting on something, never after. Once a step has succeeded, do not undo it just to check it; go back only when the screen shows it was the wrong choice or the user says so. As soon as the screen shows what was asked for, call done. If the screen looks unfinished, call look_again instead of acting on it. If the screen says a list or table continues and you need the rest, scroll it.
 
 Screen format
 Each line is one node: [id] Role "text" (description) then properties such as clickable, editable, scrollable, checked, focused, offscreen, and for tables and lists their size (rows x columns) and each cell's position (r3 c2). Indentation shows nesting. Ids are only valid for the screen they were listed on, and tool calls always use ids from the CURRENT SCREEN.

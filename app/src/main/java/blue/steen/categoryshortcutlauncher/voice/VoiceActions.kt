@@ -46,15 +46,52 @@ object VoiceGuard {
             .firstOrNull { (x, y) -> avoid == null || !avoid.contains(x.toInt(), y.toInt()) }
     }
 
-    /** The installed app whose name best matches what was asked for. */
+    private fun words(text: String): String =
+        " " + text.lowercase().split(Regex("[^\\p{L}\\p{N}]+")).filter { it.isNotEmpty() }.joinToString(" ") + " "
+
+    /**
+     * The installed app whose name best matches what was asked for. Apart
+     * from the start of a name ("click" for ClickUp), only whole words
+     * count, so "email" is not found inside "Voicemail".
+     */
     fun <T> bestApp(wanted: String, apps: List<T>, label: (T) -> String): T? {
         val want = wanted.trim().lowercase()
         if (want.isEmpty()) return null
+        val wantWords = words(want)
+        if (wantWords.isBlank()) return null
         return apps.firstOrNull { label(it).lowercase() == want }
             ?: apps.filter { label(it).lowercase().startsWith(want) }.minByOrNull { label(it).length }
-            ?: apps.filter { label(it).lowercase().contains(want) }.minByOrNull { label(it).length }
-            ?: apps.filter { want.contains(label(it).lowercase()) && label(it).length >= 3 }
+            ?: apps.filter { words(label(it)).contains(wantWords) }.minByOrNull { label(it).length }
+            ?: apps.filter { label(it).length >= 3 && wantWords.contains(words(label(it))) }
                 .maxByOrNull { label(it).length }
+    }
+}
+
+/**
+ * Decides when an app has finished reacting to a step, from repeated reads
+ * of the screen: done once two reads in a row match and differ from the
+ * screen before the step; a screen that never changes is given up on sooner.
+ */
+class ScreenSettle(private val before: String) {
+    private var previous: String? = null
+
+    /** True when waiting should stop. */
+    fun observe(text: String, elapsedMs: Long): Boolean {
+        val stable = text == previous
+        previous = text
+        return when {
+            elapsedMs >= MAX_MS -> true
+            !stable -> false
+            text != before -> true
+            else -> elapsedMs >= UNCHANGED_MS
+        }
+    }
+
+    companion object {
+        const val FIRST_MS = 120L
+        const val POLL_MS = 200L
+        const val UNCHANGED_MS = 600L
+        const val MAX_MS = 1500L
     }
 }
 
@@ -155,6 +192,18 @@ class VoiceActions(private val service: AccessibilityService) {
 
     private fun global(action: Int): String =
         if (service.performGlobalAction(action)) "ok" else "failed"
+
+    /** Names of the apps that can be opened, as shown under their icons. */
+    fun appNames(): List<String> {
+        val pm = service.packageManager
+        val query = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        return pm.queryIntentActivities(query, 0)
+            .filter { it.activityInfo.packageName != service.packageName }
+            .map { it.loadLabel(pm).toString().trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .sortedBy { it.lowercase() }
+    }
 
     private fun openApp(name: String): String {
         val pm = service.packageManager

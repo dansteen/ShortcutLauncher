@@ -35,7 +35,7 @@ class ScreenSnapshot(
     val lines: List<NodeLine>,
     private val nodes: Map<Int, AccessibilityNodeInfo>,
     private val bounds: Map<Int, Rect>,
-    /** Windows read, and windows of our own (talk button, speech window, outline) left out. */
+    /** Windows read, and overlay windows (talk button, speech window, outline) left out. */
     val windowsRead: Int = 0,
     val windowsSkipped: Int = 0
 ) {
@@ -95,13 +95,13 @@ object ScreenReader {
     private const val MAX_NODES = 1500
 
     /**
-     * Whether a window is part of the app being operated. Only ordinary app
-     * windows count, and never our own: the talk button, the speech window
-     * and the outline are overlays and must not show up in what is read.
+     * Whether a window is content to operate on. Only ordinary app windows
+     * count, which includes the launcher's own home screen. Our talk button,
+     * speech window and outline are accessibility overlays, a different
+     * window type, so they never show up in what is read.
      */
-    internal fun isAppContent(windowType: Int, rootPackage: String?, ownPackage: String): Boolean =
-        windowType == AccessibilityWindowInfo.TYPE_APPLICATION &&
-            rootPackage != null && rootPackage != ownPackage
+    internal fun isAppContent(windowType: Int, rootPackage: String?): Boolean =
+        windowType == AccessibilityWindowInfo.TYPE_APPLICATION && rootPackage != null
 
     fun capture(service: AccessibilityService): ScreenSnapshot {
         val roots = mutableListOf<AccessibilityNodeInfo>()
@@ -113,14 +113,12 @@ object ScreenReader {
                     val root = window.root
                     val pkg = root?.packageName?.toString()
                     // Our own overlays sit on top of the app; they must never be read as part of it.
-                    if (isAppContent(window.type, pkg, service.packageName)) roots += root!!
-                    else if (pkg == service.packageName) skipped++
+                    if (isAppContent(window.type, pkg)) roots += root!!
+                    else if (window.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) skipped++
                 }
         }
         if (roots.isEmpty()) {
-            service.rootInActiveWindow
-                ?.takeIf { it.packageName?.toString() != service.packageName }
-                ?.let { roots += it }
+            service.rootInActiveWindow?.let { roots += it }
         }
         val lines = mutableListOf<NodeLine>()
         val nodes = HashMap<Int, AccessibilityNodeInfo>()

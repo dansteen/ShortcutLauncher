@@ -132,7 +132,7 @@ class VoiceLogicTest {
         val names = VoiceAgent.TOOLS.map { it.name() }
         assertEquals(names.distinct(), names)
         assertEquals(
-            setOf("highlight", "tap", "type", "press_enter", "scroll", "back", "home", "open_app", "copy", "wait", "done"),
+            setOf("highlight", "tap", "type", "press_enter", "scroll", "back", "home", "open_app", "copy", "look_again", "wait", "done"),
             names.toSet()
         )
         VoiceAgent.TOOLS.forEach { tool ->
@@ -152,16 +152,55 @@ class VoiceLogicTest {
     }
 
     @Test
-    fun ourOwnWindowsAreNeverReadAsAppContent() {
+    fun overlaysAreNeverReadButAppWindowsIncludingTheHomeScreenAre() {
         val app = android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION
         val overlay = android.view.accessibility.AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY
         val system = android.view.accessibility.AccessibilityWindowInfo.TYPE_SYSTEM
-        assertTrue(ScreenReader.isAppContent(app, "com.google.android.gm", "our.pkg"))
-        // The speech window, talk button and outline are overlays of ours.
-        assertFalse(ScreenReader.isAppContent(overlay, "our.pkg", "our.pkg"))
-        assertFalse(ScreenReader.isAppContent(app, "our.pkg", "our.pkg"))
-        assertFalse(ScreenReader.isAppContent(system, "com.android.systemui", "our.pkg"))
-        assertFalse(ScreenReader.isAppContent(app, null, "our.pkg"))
+        assertTrue(ScreenReader.isAppContent(app, "com.google.android.gm"))
+        // The launcher's own home screen is an ordinary app window.
+        assertTrue(ScreenReader.isAppContent(app, "our.pkg"))
+        // The speech window, talk button and outline are overlays.
+        assertFalse(ScreenReader.isAppContent(overlay, "our.pkg"))
+        assertFalse(ScreenReader.isAppContent(system, "com.android.systemui"))
+        assertFalse(ScreenReader.isAppContent(app, null))
+    }
+
+    @Test
+    fun appNamesMatchOnWholeWordsOnly() {
+        val apps = listOf("Visual Voicemail", "Gmail", "Samsung Email", "Google Maps")
+        assertEquals("Samsung Email", VoiceGuard.bestApp("Email", apps) { it })
+        assertNull(VoiceGuard.bestApp("Email", listOf("Visual Voicemail", "Gmail")) { it })
+        assertEquals("Google Maps", VoiceGuard.bestApp("maps", apps) { it })
+        assertNull(VoiceGuard.bestApp("Mirage ID", apps) { it })
+    }
+
+    @Test
+    fun waitingForTheAppEndsWhenTheScreenStopsChanging() {
+        // Changed, then two matching reads: done as soon as they match.
+        val changed = ScreenSettle(before = "A")
+        assertFalse(changed.observe("B loading", 120))
+        assertFalse(changed.observe("B", 320))
+        assertTrue(changed.observe("B", 520))
+        // Never changes: given up on after the shorter limit.
+        val same = ScreenSettle(before = "A")
+        assertFalse(same.observe("A", 120))
+        assertFalse(same.observe("A", 320))
+        assertTrue(same.observe("A", 620))
+        // Keeps changing: capped.
+        val busy = ScreenSettle(before = "A")
+        assertFalse(busy.observe("B", 400))
+        assertFalse(busy.observe("C", 1000))
+        assertTrue(busy.observe("D", 1500))
+    }
+
+    @Test
+    fun installedAppsAreListedAheadOfTheStartingScreen() {
+        val input = DecisionInput("open mail", false, "App: Home\n", null, emptyList(), apps = listOf("Gmail", "Slack"))
+        val block = VoiceAgent.startingScreenBlock(input)
+        assertTrue(block.startsWith("INSTALLED APPS"))
+        assertTrue(block.contains("Gmail, Slack"))
+        assertTrue(block.indexOf("Gmail, Slack") < block.indexOf("STARTING SCREEN"))
+        assertFalse(VoiceAgent.startingScreenBlock(input.copy(apps = emptyList())).contains("INSTALLED APPS"))
     }
 
     @Test

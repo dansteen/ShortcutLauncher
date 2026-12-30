@@ -62,7 +62,7 @@ class VoiceController(
     private var stepsView: TextView? = null
     private var highlight: HighlightView? = null
 
-    private class Session(val starting: ScreenSnapshot) {
+    private class Session(val starting: ScreenSnapshot, val apps: List<String>) {
         var transcript = ""
         var speaking = false
         var transcriber: Transcriber? = null
@@ -86,12 +86,21 @@ class VoiceController(
     }
 
     private var session: Session? = null
+    /** Installed app names, refreshed in the background so a session never waits for them. */
+    @Volatile private var apps: List<String> = emptyList()
     private var loop: Job? = null
     private var debounce: Job? = null
     private var dismiss: Job? = null
     private var silence: Job? = null
 
+    private fun refreshApps() {
+        scope.launch(Dispatchers.IO) {
+            runCatching { actions.appNames() }.onSuccess { apps = it }
+        }
+    }
+
     fun start() {
+        refreshApps()
         scope.launch {
             settings.config.collect {
                 config = it
@@ -243,9 +252,10 @@ class VoiceController(
         val started = SystemClock.elapsedRealtime()
         val log = if (config.recordSessions) SessionLog() else null
         val screen = ScreenReader.capture(service)
-        val s = Session(screen)
+        val s = Session(screen, apps)
         if (log != null) {
-            log.model = config.model.id
+            log.model = config.model.id +
+                if (config.model == VoiceModel.HAIKU && config.skipThinking) " (thinking off)" else ""
             log.app = screen.appPackage
             log.event(
                 "tap_to_talk",
@@ -255,7 +265,8 @@ class VoiceController(
                     "nodes" to screen.lines.size,
                     "chars" to screen.text.length,
                     "windowsRead" to screen.windowsRead,
-                    "ownWindowsSkipped" to screen.windowsSkipped
+                    "ownWindowsSkipped" to screen.windowsSkipped,
+                    "installedApps" to s.apps.size
                 )
             )
             s.log = log
@@ -443,7 +454,8 @@ class VoiceController(
                         stillSpeaking = s.speaking,
                         startingScreen = s.starting.text,
                         currentScreen = screen.text.takeIf { it != s.starting.text },
-                        steps = s.steps.toList()
+                        steps = s.steps.toList(),
+                        apps = s.apps
                     )
                 )
             } catch (e: VoiceAgentException) {
@@ -489,6 +501,15 @@ class VoiceController(
                     render()
                     if (!s.speaking) dismissLater(8000)
                 }
+                "look_again" -> {
+                    entry["settleScreenMs"] = LOOK_AGAIN_MS
+                    log?.step(entry)
+                    s.stepCount++
+                    s.followUp = true
+                    s.status = "Waiting for the screen…"
+                    render()
+                    delay(LOOK_AGAIN_MS)
+                }
                 "highlight" -> {
                     val id = decision.int("id") ?: -1
                     val line = screen.line(id)
@@ -513,13 +534,28 @@ class VoiceController(
                     entry["actionMs"] = SystemClock.elapsedRealtime() - acted
                     entry["result"] = result
                     entry["target"] = decision.int("id")?.let { screen.line(it) }?.let { ScreenFormat.line(it).trim() }
-                    entry["settleScreenMs"] = SETTLE_SCREEN_MS
-                    log?.step(entry)
                     record(s, decision, result, seconds)
-                    // Let the app react before reading the screen again.
-                    delay(SETTLE_SCREEN_MS)
+                    // Let the app react before the next decision: wait until the screen stops changing.
+                    val settling = SystemClock.elapsedRealtime()
+                    try {
+                        if (decision.tool != "copy" && result.startsWith("ok")) settle(screen.text)
+                    } finally {
+                        entry["settleScreenMs"] = SystemClock.elapsedRealtime() - settling
+                        log?.step(entry)
+                    }
                 }
             }
+        }
+    }
+
+    private suspend fun settle(before: String) {
+        val started = SystemClock.elapsedRealtime()
+        val tracker = ScreenSettle(before)
+        delay(ScreenSettle.FIRST_MS)
+        while (true) {
+            val text = ScreenReader.capture(service).text
+            if (tracker.observe(text, SystemClock.elapsedRealtime() - started)) return
+            delay(ScreenSettle.POLL_MS)
         }
     }
 
@@ -549,7 +585,10 @@ class VoiceController(
         silence?.cancel()
         loop?.cancel()
         session?.transcriber?.cancel()
-        session?.let { closeLog(it, reason) }
+        session?.let {
+            closeLog(it, reason)
+            refreshApps()
+        }
         session = null
         clearHighlight()
         strip?.let { runCatching { windowManager.removeView(it) } }
@@ -682,8 +721,8 @@ class VoiceController(
         const val SILENCE_MS = 20_000L
         /** New words must hold still this long before they are acted on. */
         const val SETTLE_SPEECH_MS = 350L
-        /** Time an app gets to react to a step before the screen is read again. */
-        const val SETTLE_SCREEN_MS = 700L
+        /** How long "look again" waits for a screen that is still loading. */
+        const val LOOK_AGAIN_MS = 600L
         /** How long a paused instruction waits for the user to continue. */
         const val IDLE_MS = 45_000L
         const val MAX_STEPS = 30
