@@ -25,8 +25,8 @@ android {
         applicationId "blue.steen.categoryshortcutlauncher"
         minSdk 29
         targetSdk 34
-        versionCode 9
-        versionName "1.2.7"
+        versionCode 10
+        versionName "1.2.8"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         resValue "string", "dropbox_app_key", (project.findProperty('dropboxAppKey') ?: '').toString()
     }
