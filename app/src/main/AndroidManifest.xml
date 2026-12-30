@@ -5,6 +5,8 @@
 
     <!-- Used only to look up an app's Play Store category when it is first seen. -->
     <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- Voice control: the talk button records only while it is held. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO"/>
     <!-- Volume / mute / microphone key-shortcut actions. -->
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
     <!-- Haptic tick when a launch-arc pill is highlighted. -->
@@ -179,6 +181,12 @@
         <!-- Settings sync through Dropbox. -->
         <activity
             android:name="blue.steen.categoryshortcutlauncher.ui.settings.SyncActivity"
+            android:exported="false"
+            android:label="@string/app_name"/>
+
+        <!-- Hold-to-talk voice control: keys, model, talk button placement. -->
+        <activity
+            android:name="blue.steen.categoryshortcutlauncher.ui.settings.VoiceActivity"
             android:exported="false"
             android:label="@string/app_name"/>
 

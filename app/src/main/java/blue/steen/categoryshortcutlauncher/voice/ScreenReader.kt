@@ -1,0 +1,171 @@
+package blue.steen.categoryshortcutlauncher.voice
+
+import android.accessibilityservice.AccessibilityService
+import android.graphics.Rect
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
+
+/** One readable node of the screen, already reduced to what the model is shown. */
+data class NodeLine(
+    val id: Int,
+    val depth: Int,
+    val role: String,
+    val text: String = "",
+    val description: String = "",
+    val hint: String = "",
+    val clickable: Boolean = false,
+    val editable: Boolean = false,
+    val scrollForward: Boolean = false,
+    val scrollBackward: Boolean = false,
+    val checked: Boolean? = null,
+    val focused: Boolean = false,
+    val offscreen: Boolean = false,
+    /** Rows x columns when the node is a table or list that reports its size. */
+    val rows: Int = -1,
+    val columns: Int = -1,
+    /** Position inside a table or list, when the app reports it. */
+    val row: Int = -1,
+    val column: Int = -1
+)
+
+/** Everything readable on screen at one moment, plus the live nodes to act on. */
+class ScreenSnapshot(
+    val appPackage: String,
+    val text: String,
+    val lines: List<NodeLine>,
+    private val nodes: Map<Int, AccessibilityNodeInfo>,
+    private val bounds: Map<Int, Rect>
+) {
+    fun node(id: Int): AccessibilityNodeInfo? = nodes[id]
+    fun boundsOf(id: Int): Rect? = bounds[id]
+    fun line(id: Int): NodeLine? = lines.firstOrNull { it.id == id }
+}
+
+object ScreenFormat {
+
+    private const val MAX_TEXT = 300
+
+    private fun clean(value: String): String {
+        val flat = value.replace('\n', ' ').replace('"', '\'').trim()
+        return if (flat.length > MAX_TEXT) flat.take(MAX_TEXT) + "…" else flat
+    }
+
+    fun line(n: NodeLine): String = buildString {
+        repeat(n.depth.coerceAtMost(12)) { append("  ") }
+        append('[').append(n.id).append("] ").append(n.role)
+        if (n.text.isNotBlank()) append(" \"").append(clean(n.text)).append('"')
+        if (n.description.isNotBlank() && n.description != n.text) {
+            append(" (").append(clean(n.description)).append(')')
+        }
+        if (n.hint.isNotBlank()) append(" hint:\"").append(clean(n.hint)).append('"')
+        if (n.rows >= 0 || n.columns >= 0) {
+            append(" size:").append(if (n.rows >= 0) n.rows.toString() else "?")
+            append('x').append(if (n.columns >= 0) n.columns.toString() else "?")
+        }
+        if (n.row >= 0) append(" r").append(n.row + 1)
+        if (n.column >= 0) append(" c").append(n.column + 1)
+        if (n.clickable) append(" clickable")
+        if (n.editable) append(" editable")
+        if (n.scrollForward && n.scrollBackward) append(" scrollable(both ways)")
+        else if (n.scrollForward) append(" scrollable(more forward)")
+        else if (n.scrollBackward) append(" scrollable(more backward)")
+        when (n.checked) {
+            true -> append(" checked")
+            false -> append(" unchecked")
+            null -> Unit
+        }
+        if (n.focused) append(" focused")
+        if (n.offscreen) append(" offscreen")
+    }
+
+    fun format(appLabel: String, lines: List<NodeLine>, truncated: Boolean): String = buildString {
+        append("App: ").append(appLabel).append('\n')
+        if (lines.isEmpty()) append("(nothing readable on this screen)\n")
+        lines.forEach { append(line(it)).append('\n') }
+        if (truncated) append("(more content was readable than is shown here)\n")
+    }
+}
+
+/** Reads the whole readable tree of the foreground app, not just what is on screen. */
+object ScreenReader {
+
+    private const val MAX_NODES = 1500
+
+    fun capture(service: AccessibilityService): ScreenSnapshot {
+        val roots = mutableListOf<AccessibilityNodeInfo>()
+        runCatching {
+            service.windows
+                .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+                .sortedByDescending { it.layer }
+                .mapNotNull { it.root }
+                .filter { it.packageName?.toString() != service.packageName }
+                .forEach { roots += it }
+        }
+        if (roots.isEmpty()) {
+            service.rootInActiveWindow
+                ?.takeIf { it.packageName?.toString() != service.packageName }
+                ?.let { roots += it }
+        }
+        val lines = mutableListOf<NodeLine>()
+        val nodes = HashMap<Int, AccessibilityNodeInfo>()
+        val bounds = HashMap<Int, Rect>()
+        var truncated = false
+
+        fun visit(node: AccessibilityNodeInfo, depth: Int) {
+            if (lines.size >= MAX_NODES) {
+                truncated = true
+                return
+            }
+            val text = if (node.isPassword) "" else node.text?.toString().orEmpty()
+            val description = node.contentDescription?.toString().orEmpty()
+            val hint = node.hintText?.toString().orEmpty()
+            val actions = node.actionList
+            val forward = actions.any { it.id == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD }
+            val backward = actions.any { it.id == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD }
+            val collection = node.collectionInfo
+            val item = node.collectionItemInfo
+            val keep = text.isNotBlank() || description.isNotBlank() || hint.isNotBlank() ||
+                node.isClickable || node.isEditable || node.isScrollable ||
+                forward || backward || node.isCheckable || collection != null
+            var childDepth = depth
+            if (keep) {
+                val id = lines.size + 1
+                val rect = Rect().also { node.getBoundsInScreen(it) }
+                lines += NodeLine(
+                    id = id,
+                    depth = depth,
+                    role = node.className?.toString()?.substringAfterLast('.').orEmpty().ifBlank { "View" },
+                    text = text,
+                    description = description,
+                    hint = hint,
+                    clickable = node.isClickable,
+                    editable = node.isEditable,
+                    scrollForward = forward,
+                    scrollBackward = backward,
+                    checked = if (node.isCheckable) node.isChecked else null,
+                    focused = node.isFocused,
+                    offscreen = !node.isVisibleToUser,
+                    rows = collection?.rowCount ?: -1,
+                    columns = collection?.columnCount ?: -1,
+                    row = item?.rowIndex ?: -1,
+                    column = item?.columnIndex ?: -1
+                )
+                nodes[id] = node
+                bounds[id] = rect
+                childDepth = depth + 1
+            }
+            for (i in 0 until node.childCount) {
+                val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
+                visit(child, childDepth)
+            }
+        }
+
+        roots.forEach { visit(it, 0) }
+        val pkg = roots.firstOrNull()?.packageName?.toString().orEmpty()
+        val label = runCatching {
+            val pm = service.packageManager
+            pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
+        }.getOrDefault(pkg.ifBlank { "unknown" })
+        return ScreenSnapshot(pkg, ScreenFormat.format(label, lines, truncated), lines, nodes, bounds)
+    }
+}

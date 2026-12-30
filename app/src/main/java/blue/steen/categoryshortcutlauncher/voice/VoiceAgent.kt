@@ -1,0 +1,252 @@
+package blue.steen.categoryshortcutlauncher.voice
+
+import android.os.SystemClock
+import com.anthropic.client.AnthropicClient
+import com.anthropic.client.okhttp.AnthropicOkHttpClient
+import com.anthropic.core.JsonValue
+import com.anthropic.errors.AnthropicServiceException
+import com.anthropic.models.beta.AnthropicBeta
+import com.anthropic.models.beta.messages.BetaCacheControlEphemeral
+import com.anthropic.models.beta.messages.BetaContentBlockParam
+import com.anthropic.models.beta.messages.BetaOutputConfig
+import com.anthropic.models.beta.messages.BetaStopReason
+import com.anthropic.models.beta.messages.BetaTextBlockParam
+import com.anthropic.models.beta.messages.BetaTool
+import com.anthropic.models.beta.messages.MessageCreateParams
+import java.time.Duration
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+/** One step already carried out in this session, as the model is told about it. */
+data class StepRecord(val tool: String, val label: String, val result: String)
+
+/** Everything one decision is based on. */
+data class DecisionInput(
+    val transcript: String,
+    val stillSpeaking: Boolean,
+    val startingScreen: String,
+    /** Null while the screen is still the one the session started on. */
+    val currentScreen: String?,
+    val steps: List<StepRecord>
+)
+
+/** The single next step the model chose. */
+data class Decision(
+    val tool: String,
+    val args: Map<String, Any?>,
+    val elapsedMs: Long
+) {
+    val label: String get() = (args["step"] as? String)?.takeIf { it.isNotBlank() } ?: tool
+    fun string(key: String): String? = args[key] as? String
+    fun int(key: String): Int? = (args[key] as? Number)?.toInt()
+}
+
+class VoiceAgentException(message: String) : Exception(message)
+
+/**
+ * Asks Claude for the next step. Every call is self-contained (transcript so
+ * far, steps taken, the screen), so a growing or self-corrected instruction
+ * is simply re-read from the top each time.
+ */
+class VoiceAgent {
+
+    private var client: AnthropicClient? = null
+    private var clientKey: String = ""
+
+    private fun client(key: String): AnthropicClient {
+        client?.takeIf { clientKey == key }?.let { return it }
+        return AnthropicOkHttpClient.builder()
+            .apiKey(key)
+            .timeout(Duration.ofSeconds(45))
+            .maxRetries(1)
+            .build()
+            .also { client = it; clientKey = key }
+    }
+
+    suspend fun decide(config: VoiceConfig, input: DecisionInput): Decision =
+        withContext(Dispatchers.IO) {
+            val started = SystemClock.elapsedRealtime()
+            val builder = MessageCreateParams.builder()
+                .model(config.model.id)
+                .maxTokens(4000L)
+                .system(SYSTEM_PROMPT)
+                .outputConfig(
+                    BetaOutputConfig.builder().effort(BetaOutputConfig.Effort.LOW).build()
+                )
+                .addUserMessageOfContentBlockParams(
+                    listOf(
+                        // Unchanged for the whole session, so later calls read it from cache.
+                        BetaContentBlockParam.ofText(
+                            BetaTextBlockParam.builder()
+                                .text(startingScreenBlock(input))
+                                .cacheControl(BetaCacheControlEphemeral.builder().build())
+                                .build()
+                        ),
+                        BetaContentBlockParam.ofText(
+                            BetaTextBlockParam.builder().text(situationBlock(input)).build()
+                        )
+                    )
+                )
+            TOOLS.forEach { builder.addTool(it) }
+            // A safety classifier can decline a request; let the API retry it on
+            // another model instead of stopping. Haiku has no server-side fallback.
+            if (config.model != VoiceModel.HAIKU) {
+                builder.addBeta(AnthropicBeta.SERVER_SIDE_FALLBACK_2026_07_01).fallbacksDefault()
+            }
+            val message = try {
+                client(config.anthropicKey).beta().messages().create(builder.build())
+            } catch (e: AnthropicServiceException) {
+                throw VoiceAgentException("Claude: ${e.message ?: e.javaClass.simpleName}")
+            } catch (e: Exception) {
+                throw VoiceAgentException("Could not reach Claude: ${e.message ?: e.javaClass.simpleName}")
+            }
+            val elapsed = SystemClock.elapsedRealtime() - started
+            val stop = message.stopReason().orElse(null)
+            if (stop == BetaStopReason.REFUSAL) {
+                return@withContext Decision(
+                    "done", mapOf("step" to "Declined", "summary" to "Claude declined this request."), elapsed
+                )
+            }
+            if (stop == BetaStopReason.TOOL_USE) {
+                for (block in message.content()) {
+                    val use = block.toolUse().orElse(null) ?: continue
+                    @Suppress("UNCHECKED_CAST")
+                    val args = use._input().convert(Map::class.java) as? Map<String, Any?> ?: emptyMap()
+                    return@withContext Decision(use.name(), args, elapsed)
+                }
+            }
+            // No step chosen: treat any text as a reason to keep listening.
+            val said = message.content().mapNotNull { it.text().orElse(null)?.text() }.joinToString(" ").trim()
+            Decision("wait", mapOf("step" to said.take(80).ifBlank { "Listening" }), elapsed)
+        }
+
+    companion object {
+
+        internal fun startingScreenBlock(input: DecisionInput): String =
+            "STARTING SCREEN (what was open when the user began speaking; \"this page\" and similar refer to it):\n" +
+                input.startingScreen
+
+        internal fun situationBlock(input: DecisionInput): String = buildString {
+            append("TRANSCRIPT SO FAR")
+            append(if (input.stillSpeaking) " (the user is still speaking; the end may be incomplete):\n" else " (the user has stopped speaking):\n")
+            append(input.transcript.ifBlank { "(nothing yet)" })
+            append("\n\nSTEPS TAKEN SO FAR:\n")
+            if (input.steps.isEmpty()) append("(none)\n")
+            input.steps.forEachIndexed { i, s ->
+                append("${i + 1}. ${s.tool} — ${s.label} → ${s.result}\n")
+            }
+            append("\nCURRENT SCREEN (node ids in tool calls refer to this):\n")
+            append(input.currentScreen ?: "(unchanged: the starting screen above)")
+            append("\n\nChoose the single next step.")
+        }
+
+        private val STEP = mapOf(
+            "type" to "string",
+            "description" to "Two to five words for the on-screen progress strip, e.g. \"Open Gmail\"."
+        )
+        private val NODE = mapOf(
+            "type" to "integer",
+            "description" to "The [id] of a node on the CURRENT SCREEN."
+        )
+
+        private fun tool(
+            name: String,
+            description: String,
+            properties: Map<String, Any> = emptyMap(),
+            required: List<String> = emptyList()
+        ): BetaTool = BetaTool.builder()
+            .name(name)
+            .description(description)
+            .inputSchema(
+                BetaTool.InputSchema.builder()
+                    .properties(JsonValue.from(properties + mapOf("step" to STEP)))
+                    .required(required + "step")
+                    .build()
+            )
+            .build()
+
+        internal val TOOLS: List<BetaTool> = listOf(
+            tool(
+                "highlight",
+                "Outline one node so the user can see which thing you understood them to mean. " +
+                    "Use it the first time you identify something they referred to, before acting on it. Changes nothing.",
+                mapOf("id" to NODE), listOf("id")
+            ),
+            tool(
+                "tap",
+                "Tap a node: a button, link, list row, tab or field. Refused on Send, Post, Submit and Publish controls.",
+                mapOf("id" to NODE), listOf("id")
+            ),
+            tool(
+                "type",
+                "Put text into an editable field. Replaces what is there unless append is true.",
+                mapOf(
+                    "id" to NODE,
+                    "text" to mapOf("type" to "string"),
+                    "append" to mapOf("type" to "boolean", "description" to "Add to the existing text instead of replacing it.")
+                ),
+                listOf("id", "text")
+            ),
+            tool(
+                "press_enter",
+                "Press the keyboard's action key in a search or address field to run the search. " +
+                    "Never in a message, reply or comment field, where it could send.",
+                mapOf("id" to NODE), listOf("id")
+            ),
+            tool(
+                "scroll",
+                "Scroll a scrollable node to reveal more of it.",
+                mapOf(
+                    "id" to NODE,
+                    "direction" to mapOf("type" to "string", "enum" to listOf("forward", "backward"))
+                ),
+                listOf("id", "direction")
+            ),
+            tool("back", "Press Back: leave the current screen, close a dialog or search, or undo a wrong turn."),
+            tool("home", "Go to the home screen."),
+            tool(
+                "open_app",
+                "Open an installed app by the name shown under its icon.",
+                mapOf("name" to mapOf("type" to "string")), listOf("name")
+            ),
+            tool(
+                "copy",
+                "Put text on the clipboard, for example rows or values you extracted from the screen.",
+                mapOf("text" to mapOf("type" to "string")), listOf("text")
+            ),
+            tool(
+                "wait",
+                "Do nothing yet. Use when the instruction is not far enough along to act on, " +
+                    "or everything said so far is done and the user may still add more."
+            ),
+            tool(
+                "done",
+                "The instruction is carried out as far as it should go, or cannot be. Say in one short sentence what is ready or what stopped you.",
+                mapOf("summary" to mapOf("type" to "string")), listOf("summary")
+            )
+        )
+
+        internal val SYSTEM_PROMPT = """
+You operate an Android phone on behalf of its owner. They are holding a talk button and speaking an instruction, and they are watching the screen while you work. The point is to spare them fiddly work on a small touch screen, so you act in the real apps, visibly, the way they would by hand.
+
+How you are called
+You are called many times during one instruction. Each call gives you the live transcript so far, the steps already taken, and the current screen, and you answer by calling exactly one tool: the single next step. After it runs you are called again with the new screen. Nothing carries over between calls except what is written in the input, so read the whole transcript each time.
+
+The transcript is live
+It grows while the user speaks and the last words may be cut off or misheard. Start on a step as soon as that part of the instruction is clear, even if the user is still talking, so the work keeps pace with their speech. If the end of the transcript is mid-thought and the next step depends on it, call wait.
+
+The user corrects themselves as they watch. "Grab the table on this page. No, the other table" means the earlier choice was wrong. On every call, compare the transcript with the steps taken: if a step no longer matches what the user wants, first undo it (press back, reopen the right thing, retype the field), then carry on. Do not repeat steps that are still right.
+
+What the user is referring to
+"This page", "that table", "the message from Dana" refer to the STARTING SCREEN. Anything on that page counts, including content marked offscreen; when two things fit equally, prefer the one that is not offscreen. The first time you work out which thing they mean, and it is on the current screen, call highlight so they can see your choice. Take the actual data (rows, addresses, text) from the screen content you are given; never invent values. If the screen says a list or table continues and you need the rest, scroll it.
+
+Screen format
+Each line is one node: [id] Role "text" (description) then properties such as clickable, editable, scrollable, checked, focused, offscreen, and for tables and lists their size (rows x columns) and each cell's position (r3 c2). Indentation shows nesting. Ids are only valid for the screen they were listed on, and tool calls always use ids from the CURRENT SCREEN.
+
+Limits
+Never send, post, submit or publish anything. Get everything ready, such as the right conversation open and the text typed in the box, then call done and leave the final tap to the user. Do not delete things, change settings, or buy anything unless the user asked for exactly that, and even then stop before the final confirmation.
+If a step fails, try one other way; if that fails too, call done and say what stopped you.
+When a command ends with you ready to take dictation (for example "reply to Abdullah"), open the reply box, then call wait. What the user says next is the text to type.
+""".trimIndent()
+    }
+}

@@ -120,6 +120,7 @@ class KeyShortcutService : AccessibilityService() {
     private val arcStrips = mutableListOf<View>()
     private var arcFloatIcon: View? = null
     private var arcController: ArcOverlayController? = null
+    private var voice: blue.steen.categoryshortcutlauncher.voice.VoiceController? = null
     private var lastGestureArea: KeyShortcutRepository.GestureAreaConfig? = null
     private var lastArcArea: KeyShortcutRepository.ArcAreaConfig? = null
     private var keyboardPresent = false
@@ -216,6 +217,10 @@ class KeyShortcutService : AccessibilityService() {
         )
         scope.launch {
             repo.arcArea.collect { applyArcArea(it) }
+        }
+        voice = blue.steen.categoryshortcutlauncher.voice.VoiceController(this, scope).also {
+            it.setHidden(!screenOn || keyguardManager.isKeyguardLocked)
+            it.start()
         }
     }
 
@@ -772,6 +777,7 @@ class KeyShortcutService : AccessibilityService() {
             if (hideInFullscreen && fullscreenApp) View.GONE else visibility
         gestureStrips.forEach { it.visibility = gestureVisibility }
         if (visibility == View.GONE) arcController?.hide()
+        voice?.setHidden(visibility == View.GONE)
     }
 
     /**
@@ -1183,6 +1189,7 @@ class KeyShortcutService : AccessibilityService() {
         hideGestureCanvas()
         lastGestureArea?.let { applyGestureArea(it) }
         lastArcArea?.let { applyArcArea(it) }
+        voice?.relayout()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -1202,6 +1209,7 @@ class KeyShortcutService : AccessibilityService() {
                 hideGestureCanvas()
                 lastGestureArea?.let { applyGestureArea(it) }
                 lastArcArea?.let { applyArcArea(it) }
+                voice?.relayout()
             }
         }
     }
@@ -1224,6 +1232,8 @@ class KeyShortcutService : AccessibilityService() {
         arcStrips.clear()
         arcFloatIcon?.let { runCatching { windowManager.removeView(it) } }
         arcFloatIcon = null
+        voice?.destroy()
+        voice = null
         scope.cancel()
         super.onDestroy()
     }

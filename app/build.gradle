@@ -100,4 +100,9 @@ dependencies {
     implementation 'androidx.room:room-ktx:2.6.1'
     ksp 'androidx.room:room-compiler:2.6.1'
 
+    // Voice control: Claude decides each step (official SDK), and the same
+    // OkHttp carries the live-transcription WebSocket.
+    implementation 'com.anthropic:anthropic-java:3.24.0'
+    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+
 }

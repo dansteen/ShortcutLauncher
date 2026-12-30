@@ -1,0 +1,161 @@
+package blue.steen.categoryshortcutlauncher.voice
+
+import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.graphics.Path
+import android.os.Build
+import android.os.Bundle
+import android.view.accessibility.AccessibilityNodeInfo
+
+/** Code-level limits on what a step may touch, independent of what the model was told. */
+object VoiceGuard {
+
+    private val sendWords = Regex("^(send|post|submit|publish|tweet)\\b.*", RegexOption.IGNORE_CASE)
+    private val composeWords =
+        Regex("message|reply|compose|comment|chat|body|write", RegexOption.IGNORE_CASE)
+    private val searchWords = Regex("search|find|url|address", RegexOption.IGNORE_CASE)
+
+    /** A control whose own label says it sends, posts, submits or publishes. */
+    fun isSendControl(vararg labels: String): Boolean =
+        labels.any { sendWords.matches(it.trim()) }
+
+    /**
+     * A text field where the keyboard's action key may send what was typed.
+     * Anything that names itself a search or address field is fine.
+     */
+    fun enterMaySend(vararg labels: String): Boolean {
+        val all = labels.joinToString(" ")
+        if (searchWords.containsMatchIn(all)) return false
+        return composeWords.containsMatchIn(all)
+    }
+
+    /** The installed app whose name best matches what was asked for. */
+    fun <T> bestApp(wanted: String, apps: List<T>, label: (T) -> String): T? {
+        val want = wanted.trim().lowercase()
+        if (want.isEmpty()) return null
+        return apps.firstOrNull { label(it).lowercase() == want }
+            ?: apps.filter { label(it).lowercase().startsWith(want) }.minByOrNull { label(it).length }
+            ?: apps.filter { label(it).lowercase().contains(want) }.minByOrNull { label(it).length }
+            ?: apps.filter { want.contains(label(it).lowercase()) && label(it).length >= 3 }
+                .maxByOrNull { label(it).length }
+    }
+}
+
+/** Carries out one chosen step against the live screen and reports what happened in a few words. */
+class VoiceActions(private val service: AccessibilityService) {
+
+    fun run(decision: Decision, screen: ScreenSnapshot): String = try {
+        when (decision.tool) {
+            "tap" -> tap(decision, screen)
+            "type" -> type(decision, screen)
+            "press_enter" -> pressEnter(decision, screen)
+            "scroll" -> scroll(decision, screen)
+            "back" -> global(AccessibilityService.GLOBAL_ACTION_BACK)
+            "home" -> global(AccessibilityService.GLOBAL_ACTION_HOME)
+            "open_app" -> openApp(decision.string("name").orEmpty())
+            "copy" -> copy(decision.string("text").orEmpty())
+            else -> "failed: unknown step ${decision.tool}"
+        }
+    } catch (e: Exception) {
+        "failed: ${e.message ?: e.javaClass.simpleName}"
+    }
+
+    private fun target(decision: Decision, screen: ScreenSnapshot): Pair<AccessibilityNodeInfo, NodeLine>? {
+        val id = decision.int("id") ?: return null
+        val node = screen.node(id) ?: return null
+        val line = screen.line(id) ?: return null
+        return node to line
+    }
+
+    private fun tap(decision: Decision, screen: ScreenSnapshot): String {
+        val (node, line) = target(decision, screen) ?: return "failed: no such node on this screen"
+        if (VoiceGuard.isSendControl(line.text, line.description)) {
+            return "refused: sending is left to the user"
+        }
+        var clickable: AccessibilityNodeInfo? = node
+        var hops = 0
+        while (clickable != null && !clickable.isClickable && hops < 6) {
+            clickable = clickable.parent
+            hops++
+        }
+        if (clickable != null && clickable.isClickable) {
+            val label = clickable.text?.toString().orEmpty()
+            val description = clickable.contentDescription?.toString().orEmpty()
+            if (VoiceGuard.isSendControl(label, description)) return "refused: sending is left to the user"
+            if (clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return "ok"
+        }
+        // Not clickable through accessibility: touch its center instead.
+        val rect = screen.boundsOf(line.id) ?: return "failed: could not tap it"
+        if (rect.isEmpty || line.offscreen) return "failed: it is not on screen; scroll to it first"
+        val path = Path().apply { moveTo(rect.exactCenterX(), rect.exactCenterY()) }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 60))
+            .build()
+        return if (service.dispatchGesture(gesture, null, null)) "ok" else "failed: could not tap it"
+    }
+
+    private fun type(decision: Decision, screen: ScreenSnapshot): String {
+        val (node, line) = target(decision, screen) ?: return "failed: no such node on this screen"
+        if (!node.isEditable) return "failed: that is not a text field"
+        val wanted = decision.string("text").orEmpty()
+        val existing = if (line.text == line.hint) "" else line.text
+        val text = if (decision.args["append"] == true && existing.isNotEmpty()) {
+            if (existing.endsWith(" ") || existing.endsWith("\n")) existing + wanted else "$existing $wanted"
+        } else wanted
+        node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+        }
+        return if (node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) "ok"
+        else "failed: the field did not accept text"
+    }
+
+    private fun pressEnter(decision: Decision, screen: ScreenSnapshot): String {
+        val (node, line) = target(decision, screen) ?: return "failed: no such node on this screen"
+        if (!node.isEditable) return "failed: that is not a text field"
+        val viewId = node.viewIdResourceName.orEmpty().substringAfterLast('/')
+        if (VoiceGuard.enterMaySend(line.hint, line.description, viewId)) {
+            return "refused: pressing enter here could send; leave that to the user"
+        }
+        if (Build.VERSION.SDK_INT < 30) return "failed: not supported on this Android version; tap the search button instead"
+        val action = AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id
+        return if (node.performAction(action)) "ok" else "failed: the field ignored enter; tap the search button instead"
+    }
+
+    private fun scroll(decision: Decision, screen: ScreenSnapshot): String {
+        val (node, _) = target(decision, screen) ?: return "failed: no such node on this screen"
+        val action = if (decision.string("direction") == "backward") {
+            AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+        } else AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+        return if (node.performAction(action)) "ok" else "failed: it cannot scroll further that way"
+    }
+
+    private fun global(action: Int): String =
+        if (service.performGlobalAction(action)) "ok" else "failed"
+
+    private fun openApp(name: String): String {
+        val pm = service.packageManager
+        val query = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val apps = pm.queryIntentActivities(query, 0)
+            .filter { it.activityInfo.packageName != service.packageName }
+        val match = VoiceGuard.bestApp(name, apps) { it.loadLabel(pm).toString() }
+            ?: return "failed: no installed app called \"$name\""
+        val launch = Intent(Intent.ACTION_MAIN)
+            .addCategory(Intent.CATEGORY_LAUNCHER)
+            .setClassName(match.activityInfo.packageName, match.activityInfo.name)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+        service.startActivity(launch)
+        return "ok: opened ${match.loadLabel(pm)}"
+    }
+
+    private fun copy(text: String): String {
+        if (text.isEmpty()) return "failed: nothing to copy"
+        val clipboard = service.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("Voice control", text))
+        return "ok: ${text.length} characters on the clipboard"
+    }
+}

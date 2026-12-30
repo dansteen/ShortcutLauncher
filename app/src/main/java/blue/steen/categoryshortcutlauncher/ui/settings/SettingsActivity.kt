@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.BubbleChart
 import androidx.compose.material.icons.filled.Gesture
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Keyboard
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.KeyboardCommandKey
 import androidx.compose.material.icons.filled.Terminal
@@ -180,6 +181,14 @@ class SettingsActivity : ComponentActivity() {
                 subtitle = "Share shortcuts and layout across devices through Dropbox"
             ) {
                 startActivity(Intent(this@SettingsActivity, SyncActivity::class.java))
+            }
+
+            SettingsRow(
+                icon = Icons.Filled.Mic,
+                title = "Voice control",
+                subtitle = "Hold a button and say what to do on this screen"
+            ) {
+                startActivity(Intent(this@SettingsActivity, VoiceActivity::class.java))
             }
 
             SettingsRow(

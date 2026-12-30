@@ -1,0 +1,69 @@
+package blue.steen.categoryshortcutlauncher.voice
+
+import android.content.Context
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+
+/** The models the step-by-step decisions can run on, fastest last. */
+enum class VoiceModel(val id: String, val title: String, val note: String) {
+    OPUS("claude-opus-5-6", "Claude Opus 5.6", "Best judgment, slowest"),
+    SONNET("claude-sonnet-5-6", "Claude Sonnet 5.6", "Faster, still strong"),
+    HAIKU("claude-haiku-5-5", "Claude Haiku 5.5", "Fastest, least careful");
+
+    companion object {
+        fun of(id: String?): VoiceModel = entries.firstOrNull { it.id == id } ?: OPUS
+    }
+}
+
+data class VoiceConfig(
+    val enabled: Boolean,
+    val anthropicKey: String,
+    val deepgramKey: String,
+    val model: VoiceModel,
+    /** Talk button position, as a percentage of the free screen space. */
+    val buttonXPercent: Int,
+    val buttonYPercent: Int
+) {
+    val ready: Boolean get() = enabled && anthropicKey.isNotBlank() && deepgramKey.isNotBlank()
+}
+
+/**
+ * Voice control preferences. The two API keys stay on this device, in the
+ * app's private storage; they are never part of settings sync.
+ */
+class VoiceSettings private constructor(context: Context) {
+
+    private val prefs = context.applicationContext.getSharedPreferences("voice", Context.MODE_PRIVATE)
+    private val state = MutableStateFlow(read())
+    val config: StateFlow<VoiceConfig> = state
+
+    private fun read() = VoiceConfig(
+        enabled = prefs.getBoolean("enabled", false),
+        anthropicKey = prefs.getString("anthropic_key", "") ?: "",
+        deepgramKey = prefs.getString("deepgram_key", "") ?: "",
+        model = VoiceModel.of(prefs.getString("model", null)),
+        buttonXPercent = prefs.getInt("button_x", 96),
+        buttonYPercent = prefs.getInt("button_y", 62)
+    )
+
+    fun update(change: (VoiceConfig) -> VoiceConfig) {
+        val next = change(state.value)
+        prefs.edit()
+            .putBoolean("enabled", next.enabled)
+            .putString("anthropic_key", next.anthropicKey.trim())
+            .putString("deepgram_key", next.deepgramKey.trim())
+            .putString("model", next.model.id)
+            .putInt("button_x", next.buttonXPercent.coerceIn(0, 100))
+            .putInt("button_y", next.buttonYPercent.coerceIn(0, 100))
+            .apply()
+        state.value = read()
+    }
+
+    companion object {
+        @Volatile private var instance: VoiceSettings? = null
+        fun get(context: Context): VoiceSettings =
+            instance ?: synchronized(this) {
+                instance ?: VoiceSettings(context).also { instance = it }
+            }
+    }
+}
