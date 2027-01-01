@@ -38,8 +38,12 @@ data class DecisionInput(
     val paused: Boolean = false,
     /** Names the user is known to use, correctly spelled. */
     val names: List<String> = emptyList(),
+    /** What the model noted about apps in earlier sessions: app name and one sentence. */
+    val appNotes: List<Pair<String, String>> = emptyList(),
     /** What the model wrote down on earlier steps to remember, oldest first. */
-    val notes: List<String> = emptyList()
+    val notes: List<String> = emptyList(),
+    /** The model chose to wait straight after its own step; ask it to reconsider once. */
+    val nudge: Boolean = false
 )
 
 /** The single next step the model chose. */
@@ -174,6 +178,11 @@ class VoiceAgent {
                     input.defaults.entries.joinToString("; ") { "${it.key}: ${it.value}" } + "\n\n") +
                 (if (input.names.isEmpty()) "" else "NAMES THE USER USES (correct spellings; the transcript may mishear them):\n" +
                     input.names.joinToString(", ") + "\n\n") +
+                (if (input.appNotes.isEmpty()) "" else "WHAT YOU NOTED ABOUT APPS IN EARLIER SESSIONS " +
+                    "(your own notes on how they behave; trust them over guessing, but the apps may have changed):\n" +
+                    input.appNotes.groupBy({ it.first }, { it.second }).entries.joinToString("\n") { (app, notes) ->
+                        "$app: " + notes.joinToString(" ")
+                    } + "\n\n") +
                 "STARTING SCREEN (what was open when the user began speaking; \"this page\" and similar refer to it):\n" +
                 input.startingScreen
 
@@ -198,6 +207,13 @@ class VoiceAgent {
             }
             append("\nCURRENT SCREEN (node ids in tool calls refer to this):\n")
             append(input.currentScreen ?: "(unchanged: the starting screen above)")
+            if (input.nudge) {
+                append(
+                    "\n\nYou just called wait straight after a step of your own. Waiting is only for when you need the user " +
+                        "to say more. If anything they asked for is still not done, take the next step now. " +
+                        "If it is all done, call done. Call wait again only if you truly cannot go on without more words from them."
+                )
+            }
             append("\n\nChoose the single next step.")
         }
 
@@ -242,7 +258,15 @@ class VoiceAgent {
             ),
             tool(
                 "tap",
-                "Tap a node: a button, link, list row, tab or field. Refused on Send, Post, Submit and Publish controls.",
+                "Tap a node: a button, link, list row, tab or field. Refused on Send, Post, Submit and Publish controls. " +
+                    "The result says if nothing on screen changed; tapping the same node again then touches the screen there instead.",
+                mapOf("id" to NODE), listOf("id")
+            ),
+            tool(
+                "long_press",
+                "Press and hold a node, as a finger would: to select a file, message or row (which usually brings up " +
+                    "share, copy, move and delete), or to open its menu. Use it when a plain tap would open the thing " +
+                    "and you need to act on it instead.",
                 mapOf("id" to NODE), listOf("id")
             ),
             tool(
@@ -281,6 +305,20 @@ class VoiceAgent {
                 ),
                 listOf("id", "direction")
             ),
+            tool(
+                "read_list",
+                "Read every row of a scrollable list or text view in one step: the app pages through it quickly itself, " +
+                    "gives you all the rows in the result, and puts the list back. Use it instead of scrolling screen by screen " +
+                    "when you need the contents of a list (to find, count, compare or extract). It declines lists that are too " +
+                    "long, and says so if it had to stop early; then use the app's search.",
+                mapOf("id" to NODE), listOf("id")
+            ),
+            tool(
+                "scroll_to",
+                "Scroll a list until a row containing the given text is in view, and leave it there. " +
+                    "Use it to show the user a row you know is in the list. The text must be exactly as the list shows it.",
+                mapOf("id" to NODE, "text" to mapOf("type" to "string")), listOf("id", "text")
+            ),
             tool("back", "Press Back: leave the current screen, close a dialog or search, or undo a wrong turn."),
             tool("home", "Go to the home screen."),
             tool(
@@ -301,8 +339,8 @@ class VoiceAgent {
             ),
             tool(
                 "wait",
-                "Do nothing yet. Use when the instruction is not far enough along to act on, " +
-                    "or everything said so far is done and the user may still add more."
+                "Do nothing until the user says more. Use when the instruction is not far enough along to act on, " +
+                    "or you are ready for dictation. Never in the middle of work you already know how to continue."
             ),
             tool(
                 "done",
@@ -314,6 +352,19 @@ class VoiceAgent {
                         "items" to mapOf("type" to "string"),
                         "description" to "Proper names the user said in this instruction (people, accounts, sites, products, " +
                             "channels), each spelled the way the screen showed it. Leave out app names and any name you did not see on screen."
+                    ),
+                    "app_notes" to mapOf(
+                        "type" to "array",
+                        "items" to mapOf(
+                            "type" to "object",
+                            "properties" to mapOf(
+                                "app" to mapOf("type" to "string", "description" to "The app's name as the screen or the installed list gives it."),
+                                "note" to mapOf("type" to "string", "description" to "One short sentence about how the app behaves.")
+                            ),
+                            "required" to listOf("app", "note")
+                        ),
+                        "description" to "Only when this session taught you something about an app that would save steps next time " +
+                            "and is not already in your notes about apps. See \"What you learn about apps\"."
                     )
                 ),
                 listOf("summary")
@@ -327,7 +378,16 @@ How you are called
 You are called many times during one instruction. Each call gives you the live transcript so far, the steps already taken, and the current screen, and you answer by calling exactly one tool: the single next step. After it runs you are called again with the new screen. Nothing carries over between calls except what is written in the input, so read the whole transcript each time.
 
 Memory
-You will not see this screen again once it changes. Whenever the task needs something from it later (rows of a list you are working through, a running count, a value to paste elsewhere, an option you ruled out), write it in the note of the step you take. Your notes come back on every later call, and they are the only memory you have. To work through a long list: note what the rows in view contained, scroll one way, and repeat until the scroll result says nothing new came into view. Never scroll back over rows your notes already cover.
+You will not see this screen again once it changes. Whenever the task needs something from it later (rows of a list you are working through, a running count, a value to paste elsewhere, an option you ruled out), write it in the note of the step you take. Your notes come back on every later call, and they are the only memory you have. Never scroll back over rows your notes already cover.
+
+What you learn about apps
+Each session starts knowing nothing about the apps except the notes you left in earlier ones. When you call done, and the session taught you something about how an app behaves that cost you steps to find out, leave it in app_notes: where a feature lives, a control that needed a touch or a long press, a screen whose content cannot be read, a route that is a dead end and the one that works. One short general sentence each, about the app and never about this task, its content or the user's data. Leave nothing when you learned nothing new; most sessions leave nothing. That includes when you are giving up: what stopped you is worth a note.
+
+When a tap changes nothing
+A tap result that says nothing on screen changed means the app ignored it or is slow to show it. For a link, row or button, tap it again: the second tap touches the screen there. For a switch or anything whose effect may take a moment (a car, a device, a network setting), call look_again first, because a second tap could undo the first. If a tap would open something and you need to act on it instead (share, copy, move, delete), long_press it.
+
+Long lists
+To find something in a long list, use the app's own search, find, filter or sort when the screen offers one: it is the fastest way and it can match things the rows do not show. When there is no search, or you need the contents of the list itself, call read_list, which gives you every row in one step. Scroll screen by screen only for a short look. If read_list says it stopped early, what it returned is only part of the list: say so in anything you report, and do not answer "not found" or give a count as if you had seen it all.
 
 The transcript is live
 It grows while the user speaks and the last words may be cut off or misheard. Start on a step as soon as that part of the instruction is clear, even if the user is still talking, so the work keeps pace with their speech. If the end of the transcript is mid-thought and the next step depends on it, call wait.
@@ -340,7 +400,7 @@ What the user is referring to
 "This page", "that table", "the message from Dana" refer to the STARTING SCREEN. Anything on that page counts, including content marked offscreen; when two things fit equally, prefer the one that is not offscreen. Take the actual data (rows, addresses, text) from the screen content you are given; never invent values.
 
 Names
-You are given the list of installed apps. A name the user says that is not in that list is not an app: it is most likely something inside the most relevant app, such as an account, inbox, folder, label, channel, workspace, project or contact. Open that app and look for the name there (account switchers, menus, search) rather than giving up or substituting something else. A kind of app said on its own ("email", "the browser", "messages") means the one named under DEFAULT APPS when that kind is listed there, otherwise the app of that kind from the installed list; if the name just before it is not an app, the two belong together ("the Acme email" is the Acme account in the mail app). An app the user names is enough to act on: open it at once, even mid-sentence. An app they have not named, which you would be choosing for them from the kind of task, can wait: people often say where at the end ("send Sam a message in WhatsApp"), so while they are still speaking call wait, and choose once they pause. Likewise wait while the last words are a name that is not in the list, which may be the start of a longer phrase.
+You are given the list of installed apps. A name the user says that is not in that list is not an app: it is most likely something inside the most relevant app, such as an account, inbox, folder, label, channel, workspace, project or contact. Open that app and look for the name there (account switchers, menus, search) rather than giving up or substituting something else. A kind of app said on its own ("email", "the browser", "messages") means the one named under DEFAULT APPS when that kind is listed there, otherwise the app of that kind from the installed list; if the name just before it is not an app, the two belong together ("the Acme email" is the Acme account in the mail app). An app the user names is enough to act on: open it at once, even mid-sentence. An app they have not named, which you would be choosing for them from the kind of task, can wait, and that includes the app that merely happens to be open: do not start searching or typing in the current app on the strength of half a sentence unless they pointed at it ("this page", "here", "this list"). People often say where at the end ("send Sam a message in WhatsApp"), so while they are still speaking call wait, and choose once they pause. Likewise wait while the last words are a name that is not in the list, which may be the start of a longer phrase.
 
 Names reach you spelled by ear. One word may arrive as two ("base dash" for Basedash), two as one, or as a near-sounding word. Prefer the spelling under NAMES THE USER USES or on the screen when one sounds the same. When you search for a name and nothing comes back, try the other spelling before deciding it is not there. A name can also match something that is not shown, such as a page's address rather than its title, so a search box finds things that reading a list cannot.
 

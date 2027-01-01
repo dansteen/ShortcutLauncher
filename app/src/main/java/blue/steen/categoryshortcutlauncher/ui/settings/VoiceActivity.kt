@@ -185,6 +185,42 @@ class VoiceActivity : ComponentActivity() {
 
             HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
 
+            Text("What it has learned about apps", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Short notes Claude leaves itself about how an app behaves, so it doesn't work the same thing " +
+                    "out twice. They stay on this phone and are sent with each instruction.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.outline
+            )
+            var appNotes by remember { mutableStateOf(settings.appNotes()) }
+            if (appNotes.isEmpty()) {
+                Text(
+                    "Nothing yet.",
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(top = 8.dp)
+                )
+            }
+            appNotes.groupBy({ it.first }, { it.second }).forEach { (app, notes) ->
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(app, style = MaterialTheme.typography.bodyMedium)
+                        notes.forEach { Text("• $it", style = MaterialTheme.typography.bodySmall) }
+                    }
+                    TextButton(onClick = {
+                        settings.forgetAppNotes(app)
+                        appNotes = settings.appNotes()
+                    }) { Text("Forget") }
+                }
+            }
+            if (appNotes.isNotEmpty()) {
+                TextButton(onClick = {
+                    settings.forgetAppNotes()
+                    appNotes = emptyList()
+                }) { Text("Forget all app notes") }
+            }
+
+            HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
+
             Text("Model", style = MaterialTheme.typography.titleMedium)
             Text(
                 "Each step shows how long it took, so you can compare.",

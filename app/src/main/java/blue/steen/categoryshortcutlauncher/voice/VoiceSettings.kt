@@ -93,6 +93,27 @@ class VoiceSettings private constructor(context: Context) {
 
     fun forgetLearnedNames() = prefs.edit().remove("learned_names").apply()
 
+    /** What the model noted about how apps behave, newest first: app name and one sentence. */
+    fun appNotes(): List<Pair<String, String>> =
+        (prefs.getString("app_notes", "") ?: "").split('\n').mapNotNull { line ->
+            val cut = line.indexOf('\t')
+            if (cut <= 0 || cut == line.length - 1) null else line.substring(0, cut) to line.substring(cut + 1)
+        }
+
+    fun noteApps(notes: List<Pair<String, String>>) {
+        if (notes.isEmpty()) return
+        saveAppNotes(VoiceGuard.mergeAppNotes(appNotes(), notes))
+    }
+
+    /** Forgets the notes about [app], or about every app when it is null. */
+    fun forgetAppNotes(app: String? = null) {
+        if (app == null) prefs.edit().remove("app_notes").apply()
+        else saveAppNotes(appNotes().filterNot { it.first.equals(app, ignoreCase = true) })
+    }
+
+    private fun saveAppNotes(notes: List<Pair<String, String>>) =
+        prefs.edit().putString("app_notes", notes.joinToString("\n") { "${it.first}\t${it.second}" }).apply()
+
     /** Every name known, the ones typed in by hand first. */
     fun names(): List<String> =
         (VoiceGuard.parseNames(manualNames()) + learnedNames()).distinctBy { it.lowercase() }

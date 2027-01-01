@@ -133,7 +133,7 @@ class VoiceLogicTest {
         val names = VoiceAgent.TOOLS.map { it.name() }
         assertEquals(names.distinct(), names)
         assertEquals(
-            setOf("highlight", "tap", "type", "press_enter", "scroll", "back", "home", "open_app", "copy", "look_again", "wait", "done"),
+            setOf("highlight", "tap", "long_press", "type", "press_enter", "scroll", "read_list", "scroll_to", "back", "home", "open_app", "copy", "look_again", "wait", "done"),
             names.toSet()
         )
         VoiceAgent.TOOLS.forEach { tool ->
@@ -448,5 +448,75 @@ class VoiceLogicTest {
         assertEquals("ok: now showing rows 10-19 of 84", VoiceControllerMath.scrollOutcome(true, list))
         assertTrue(VoiceControllerMath.scrollOutcome(false, list).contains("nothing new came into view"))
         assertEquals("ok: different content is in view now", VoiceControllerMath.scrollOutcome(true, null))
+    }
+
+    @Test
+    fun screenfulsOfAListAreJoinedWithoutRepeatingTheOverlap() {
+        val all = mutableListOf("r1", "r2", "r3", "r4")
+        assertEquals(2, VoiceGuard.mergeRows(all, listOf("r3", "r4", "r5", "r6")))
+        assertEquals(listOf("r1", "r2", "r3", "r4", "r5", "r6"), all)
+        // No overlap (the scroll jumped): everything is new.
+        assertEquals(2, VoiceGuard.mergeRows(all, listOf("r9", "r10")))
+        // The same screenful again adds nothing.
+        assertEquals(0, VoiceGuard.mergeRows(all, listOf("r9", "r10")))
+        // Rows that repeat inside the data are kept when they are not the overlap.
+        val same = mutableListOf("a", "b")
+        assertEquals(2, VoiceGuard.mergeRows(same, listOf("b", "b", "c")))
+        assertEquals(listOf("a", "b", "b", "c"), same)
+    }
+
+    @Test
+    fun waitingStraightAfterItsOwnStepIsQuestionedOnceAndNumbersAreNotReformatted() {
+        val input = DecisionInput("find customer 228", false, "App: Files\n", "App: FX\n", emptyList())
+        assertFalse(VoiceAgent.situationBlock(input).contains("You just called wait"))
+        val nudged = VoiceAgent.situationBlock(input.copy(nudge = true))
+        assertTrue(nudged.contains("You just called wait straight after a step of your own"))
+        assertTrue(nudged.endsWith("Choose the single next step."))
+        val url = Transcriber.listenUrl(emptyList())
+        assertFalse(url.contains("smart_format"))
+        assertTrue(url.contains("punctuate=true") && url.contains("numerals=true"))
+    }
+
+    @Test
+    fun appNotesAreTidiedMergedAndShownToTheModel() {
+        val apps = listOf("Amazon Shopping", "Tesla")
+        val cleaned = VoiceGuard.cleanAppNotes(
+            listOf(
+                mapOf("app" to "tesla", "note" to "The climate switch takes a few seconds to show its new state."),
+                mapOf("app" to "My Files", "note" to "Tapping a file opens Open with;\nlong press to select and share."),
+                mapOf("app" to "Tesla", "note" to "short"),
+                "not a note"
+            ),
+            apps
+        )
+        assertEquals(listOf("Tesla", "My Files"), cleaned.map { it.first })
+        assertFalse(cleaned[1].second.contains('\n'))
+        val old = (1..8).map { "Tesla" to "older note number $it" }
+        val merged = VoiceGuard.mergeAppNotes(old, cleaned + cleaned, perApp = 3)
+        assertEquals(3, merged.count { it.first == "Tesla" })
+        assertEquals(cleaned[0], merged[0])
+        assertEquals(1, merged.count { it.first == "My Files" })
+        val block = VoiceAgent.startingScreenBlock(
+            DecisionInput("x", false, "App: Files\n", null, emptyList(), appNotes = cleaned)
+        )
+        assertTrue(block.contains("WHAT YOU NOTED ABOUT APPS IN EARLIER SESSIONS"))
+        assertTrue(block.contains("Tesla: The climate switch takes"))
+        assertFalse(
+            VoiceAgent.startingScreenBlock(DecisionInput("x", false, "App: Files\n", null, emptyList()))
+                .contains("WHAT YOU NOTED")
+        )
+    }
+
+    @Test
+    fun ignoredPressesAreReportedAndIdleChatterWaitsForPauses() {
+        assertEquals("ok", VoiceControllerMath.pressOutcome("ok", same = false))
+        assertTrue(VoiceControllerMath.pressOutcome("ok", same = true).contains("nothing on screen changed"))
+        assertTrue(VoiceControllerMath.pressOutcome("ok", same = true).contains("touch the screen there instead"))
+        val touched = VoiceControllerMath.pressOutcome("ok (touched the screen there)", same = true)
+        assertTrue(touched.startsWith("ok (touched the screen there), but nothing"))
+        assertFalse(VoiceControllerMath.holdForPause(VoiceControllerMath.IDLE_ANSWERS - 1, paused = false, speaking = true))
+        assertTrue(VoiceControllerMath.holdForPause(VoiceControllerMath.IDLE_ANSWERS, paused = false, speaking = true))
+        assertFalse(VoiceControllerMath.holdForPause(VoiceControllerMath.IDLE_ANSWERS, paused = true, speaking = true))
+        assertFalse(VoiceControllerMath.holdForPause(VoiceControllerMath.IDLE_ANSWERS, paused = false, speaking = false))
     }
 }

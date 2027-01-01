@@ -266,7 +266,7 @@ class Transcriber(
 
         fun listenUrl(keyterms: List<String>): String =
             "wss://api.deepgram.com/v1/listen?model=nova-3&encoding=linear16" +
-                "&sample_rate=$SAMPLE_RATE&channels=1&interim_results=true&smart_format=true" +
+                "&sample_rate=$SAMPLE_RATE&channels=1&interim_results=true&punctuate=true&numerals=true" +
                 "&endpointing=$PAUSE_MS" +
                 keyterms.joinToString("") { "&keyterm=" + java.net.URLEncoder.encode(it, "UTF-8").replace("+", "%20") }
     }

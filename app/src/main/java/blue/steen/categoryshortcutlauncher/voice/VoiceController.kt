@@ -72,7 +72,8 @@ class VoiceController(
         val starting: ScreenSnapshot,
         val apps: List<String>,
         val defaults: Map<String, String>,
-        val names: List<String>
+        val names: List<String>,
+        var appNotes: List<Pair<String, String>> = emptyList()
     ) {
         var transcript = ""
         var speaking = false
@@ -100,6 +101,17 @@ class VoiceController(
         var sameLooks = 0
         /** What the model chose to remember from screens that have since changed. */
         val notes = mutableListOf<String>()
+        /** The model waited straight after its own step and is being asked once whether it meant to. */
+        var nudge = false
+        var nudged = false
+        /** Answers in a row that did nothing (wait, or done again); many means nobody is giving an instruction. */
+        var idleAnswers = 0
+        /** Whether the answer before this one was also "done". */
+        var finished0 = false
+        /** When a step last did something, or listening began. */
+        var lastActedAt = SystemClock.elapsedRealtime()
+        /** The last thing tapped that left the screen unchanged; tapping it again touches the screen instead. */
+        var deadTap: String? = null
         /** Steps this session may take; test runs get fewer. */
         var maxSteps = MAX_STEPS
     }
@@ -326,7 +338,7 @@ class VoiceController(
         val started = SystemClock.elapsedRealtime()
         val log = if (config.recordSessions || alwaysRecord) SessionLog() else null
         val screen = ScreenReader.capture(service)
-        val s = Session(screen, apps, defaults, settings.names())
+        val s = Session(screen, apps, defaults, settings.names(), settings.appNotes())
         if (log != null) {
             log.model = config.model.id +
                 if (config.model == VoiceModel.HAIKU && config.skipThinking) " (thinking off)" else ""
@@ -390,11 +402,17 @@ class VoiceController(
         val keyterms = VoiceGuard.keyterms(s.names, settings.usedApps(), s.defaults.values, s.apps)
         // Nobody is holding the button down any more, so a forgotten microphone must stop itself.
         silence?.cancel()
+        current.lastActedAt = SystemClock.elapsedRealtime()
         silence = scope.launch {
             while (session === current && current.speaking) {
                 delay(1000)
-                if (SystemClock.elapsedRealtime() - current.lastHeardAt > SILENCE_MS && current.speaking) {
+                val now = SystemClock.elapsedRealtime()
+                if (now - current.lastHeardAt > SILENCE_MS && current.speaking) {
                     current.log?.event("stopped_listening_after_silence")
+                    stopListening()
+                } else if (now - current.lastActedAt > NO_INSTRUCTION_MS && current.speaking) {
+                    // Talk that never becomes an instruction: the microphone was probably left on by mistake.
+                    current.log?.event("stopped_listening_no_instruction")
                     stopListening()
                 }
             }
@@ -539,6 +557,8 @@ class VoiceController(
         debounce = scope.launch {
             val heard = SystemClock.elapsedRealtime()
             delay(SETTLE_SPEECH_MS)
+            // After a run of answers that did nothing, only a pause is worth another question.
+            if (session === s && VoiceControllerMath.holdForPause(s.idleAnswers, s.paused, s.speaking)) return@launch
             if (session === s) {
                 s.trigger = "speech"
                 s.settledAfterMs = SystemClock.elapsedRealtime() - heard
@@ -620,7 +640,9 @@ class VoiceController(
                         defaults = s.defaults,
                         paused = s.speaking && s.paused,
                         names = s.names,
-                        notes = s.notes.toList()
+                        appNotes = s.appNotes,
+                        notes = s.notes.toList(),
+                        nudge = s.nudge
                     )
                 )
             } catch (e: VoiceAgentException) {
@@ -654,12 +676,30 @@ class VoiceController(
                 while (s.notes.size > NOTES_KEPT) s.notes.removeAt(0)
             }
             s.decidedVersion = version
+            s.finished0 = s.finished
             s.finished = false
             val seconds = "%.1fs".format(decision.elapsedMs / 1000.0)
             if (decision.tool != "look_again") s.sameLooks = 0
+            val afterOwnStep = entry["trigger"] == "followup"
+            val wasNudge = s.nudge
+            s.nudge = false
+            if (wasNudge) entry["nudged"] = true
+            if (decision.tool != "wait") s.nudged = false
+            if (decision.tool == "wait" || (decision.tool == "done" && s.finished0)) s.idleAnswers++
+            else {
+                if (decision.tool != "done") s.idleAnswers = 0
+                s.lastActedAt = SystemClock.elapsedRealtime()
+            }
             when (decision.tool) {
                 "wait" -> {
                     log?.step(entry)
+                    // Stopping to listen in the middle of its own work is nearly always a slip: ask once more.
+                    if (afterOwnStep && !s.nudged) {
+                        s.nudged = true
+                        s.nudge = true
+                        s.followUp = true
+                        continue
+                    }
                     s.status = if (s.speaking) LISTENING else "Tap to continue · hold to dismiss"
                     render()
                     if (!s.speaking && s.version == version) dismissLater(IDLE_MS)
@@ -669,6 +709,12 @@ class VoiceController(
                     val learned = VoiceGuard.cleanNames(decision.args["names"] as? List<*>, s.apps)
                     settings.noteNames(learned)
                     entry["namesLearned"] = learned.size
+                    // What it found out about the apps it used, for the next session.
+                    val appNotes = VoiceGuard.cleanAppNotes(decision.args["app_notes"] as? List<*>, s.apps)
+                    settings.noteApps(appNotes)
+                    // Later answers in this session see them too, so the same thing is not noted twice.
+                    if (appNotes.isNotEmpty()) s.appNotes = settings.appNotes()
+                    entry["appNotesLearned"] = appNotes.size
                     // Anything scrolled just to look around goes back where it was.
                     if (!s.speaking) entry["scrollsRestored"] = actions.restoreScrolls()
                     log?.step(entry)
@@ -725,6 +771,10 @@ class VoiceController(
                         entry["scrollsRestored"] = actions.restoreScrolls()
                     }
                     val acted = SystemClock.elapsedRealtime()
+                    val aimed = decision.int("id")?.let { screen.line(it) }?.let { ScreenFormat.line(it).trim() }
+                    val pressing = decision.tool == "tap" || decision.tool == "long_press"
+                    actions.touchNext = decision.tool == "tap" && aimed != null && aimed == s.deadTap
+                    if (!pressing || aimed != s.deadTap) s.deadTap = null
                     val result = actions.run(decision, screen)
                     if (decision.tool == "open_app" && result.startsWith("ok: opened ")) {
                         settings.noteUsedApp(result.removePrefix("ok: opened "))
@@ -737,6 +787,16 @@ class VoiceController(
                     val settling = SystemClock.elapsedRealtime()
                     try {
                         if (decision.tool != "copy" && result.startsWith("ok")) settle(screen.text)
+                        // A press the app accepted and then ignored looks like success unless it is checked.
+                        if (pressing && result.startsWith("ok")) {
+                            val same = ScreenReader.capture(service).text == screen.text
+                            val outcome = VoiceControllerMath.pressOutcome(result, same)
+                            s.deadTap = if (same && result == "ok") aimed else null
+                            if (outcome != result) {
+                                entry["result"] = outcome
+                                s.steps[s.steps.lastIndex] = s.steps.last().copy(result = outcome)
+                            }
+                        }
                         // A scroll is only useful if it says where it landed; "ok" alone leads to scrolling in circles.
                         if (decision.tool == "scroll" && result.startsWith("ok")) {
                             val after = ScreenReader.capture(service)
@@ -934,6 +994,8 @@ class VoiceController(
         const val LISTENING = "Listening… tap to finish"
         /** Listening stops by itself after this long without any new words. */
         const val SILENCE_MS = 20_000L
+        /** Listening stops after this long without a single step being taken. */
+        const val NO_INSTRUCTION_MS = 75_000L
         /** New words must hold still this long before they are acted on. */
         const val SETTLE_SPEECH_MS = 350L
         /** How long "look again" waits for a screen that is still loading. */
@@ -961,6 +1023,23 @@ class VoiceController(
 internal enum class Press { START_LISTENING, STOP_LISTENING, DISMISS }
 
 internal object VoiceControllerMath {
+    /** Answers in a row that did nothing before questions are saved for pauses. */
+    const val IDLE_ANSWERS = 6
+
+    /** True when new words alone should not trigger another question: nothing so far has been an instruction. */
+    fun holdForPause(idleAnswers: Int, paused: Boolean, speaking: Boolean): Boolean =
+        speaking && !paused && idleAnswers >= IDLE_ANSWERS
+
+    /** What a tap or long press led to, given whether the screen is [same] as before it. */
+    fun pressOutcome(result: String, same: Boolean): String = when {
+        !same -> result
+        result == "ok" -> "ok, but nothing on screen changed: the app ignored it or is slow to show it. " +
+            "Tapping this again will touch the screen there instead; if it is a switch, look_again first, " +
+            "since a second tap could undo the first"
+        else -> "$result, but nothing on screen changed. It does not respond to presses here, or is slow to show it; " +
+            "look_again once, then try another way"
+    }
+
     /** A press at least this long, without dragging, stops and dismisses everything. */
     const val HOLD_MS = 600L
 
